@@ -1268,7 +1268,7 @@ async function seiteFilme() {
       v.map((x) => film(x, knoepfe(x))).join("")) : leer(r.hinweis || "Gerade nichts Passendes – im Chat: „Was kann ich heute schauen?“");
   } else if (t === "freunde") {
     const leute = await werkzeug("personen_anzeigen");
-    if (!leute.length) return h + leer("Noch keine Freunde vermerkt – im Chat: „Dunja gefällt Titanic“");
+    if (!leute.length) return h + leer("Noch keine Freunde vermerkt – im Chat: „Anna gefällt Titanic“");
     const wer = zustand.person && leute.some((x) => x.person === zustand.person) ? zustand.person : leute[0].person;
     h += reiter(leute.map((x) => [x.person, x.person]), wer, "person") + typWahl;
     const [r, info] = await Promise.all([werkzeug("mit_person_schauen", { person: wer, anzahl: 6, ...mitTyp }), werkzeug("personen_anzeigen", { person: wer })]);
