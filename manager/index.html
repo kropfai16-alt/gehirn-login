@@ -42,6 +42,7 @@ nav button.an{color:var(--akzent)}
 .reiter button.an{background:var(--akzent);color:var(--akzent-text);border-color:var(--akzent);font-weight:600}
 .chip{display:inline-block;font-size:11.5px;padding:1px 7px;border-radius:999px;background:var(--karte2);color:var(--leise);margin:2px 4px 0 0}
 .chip.ok{color:var(--akzent)} .chip.w{color:var(--gelb)}
+.note{font-size:21px;font-weight:700;line-height:1} .note.leise{font-size:15px;font-weight:600}
 .knopf{display:block;width:100%;height:50px;border-radius:25px;border:0;background:var(--akzent);color:var(--akzent-text);font-size:16px;
 font-weight:600;cursor:pointer;margin-top:14px}
 .hinweis{color:var(--leise);font-size:13px;margin:6px 0 0}
@@ -313,7 +314,7 @@ let suche = "";
 const SEITEN_KEY = "manager.seiten.v1";
 let seitenCache = (() => { try { return JSON.parse(localStorage.getItem(SEITEN_KEY) || "{}"); } catch { return {}; } })();
 const cacheKey = () => [seite, location.hash, unter[seite] || "", zustand.laden || "", zustand.person || "", zustand.filmTyp || "",
-  zustand.kontoFilter || "", zustand.kalMonat || "", zustand.kalTag || "", zustand.gsuche || "", suche].join("|");
+  zustand.kontoFilter || "", zustand.bewPerson || "", zustand.bewNote || "", zustand.kalMonat || "", zustand.kalTag || "", zustand.gsuche || "", suche].join("|");
 function cacheMerken(key, h, titel) {
   if (h.length > 150000) return;   // Seiten mit Fotos nicht speichern
   seitenCache[key] = { h, t: titel, z: Date.now() };
@@ -513,7 +514,7 @@ async function seiteMehr() {
     feld("✈️", "Urlaub & Reisen", "Resturlaub, Flüge, Reisen", 'data-seite="urlaub"') +
     feld("🗺️", "Reisekarte", "wo du schon überall warst", 'data-seite="reisekarte"') +
     feld("🎁", "Mitbringsel", "Erinnerungen mit Foto", 'data-seite="mitbringsel"') +
-    feld("👕", "Kleiderschrank", "Fotos, Outfit für heute", 'data-seite="kleider"') +
+    feld("👕", "Kleiderschrank", "Link zur App, Outfit für heute", 'data-seite="kleider"') +
     feld("👥", "Freunde & Familie", "Geburtstage, Geschenke", 'data-leute=""') +
     feld("🔍", "Suche", "über alle Bereiche", 'data-seite="suche"') +
     feld("✨", "Was kann der Manager?", "alle Fähigkeiten", 'data-seite="faehig"') +
@@ -959,32 +960,20 @@ async function seiteWoche() {
   return h + `<p class="hinweis">Lücken füllen im Chat: „Plan meine Woche“</p>`;
 }
 
-const KLEID_NAMEN = { jacke: "Jacken", pulli: "Pullis", oberteil: "Oberteile", hose: "Hosen", schuhe: "Schuhe", kleid: "Kleider", sport: "Sport", accessoire: "Accessoires" };
-const bildKachel = (t, gross = 56) => t.vorschau
-  ? `<img src="${esc(t.vorschau)}" alt="" data-bild="${esc(t.id)}" style="width:${gross}px;height:${gross}px;object-fit:cover;border-radius:10px;flex:none">`
-  : `<div style="width:${gross}px;height:${gross}px;border-radius:10px;flex:none;display:flex;align-items:center;justify-content:center;background:rgba(127,127,127,.15)">👕</div>`;
+// Kleidung lebt seit M8 in der Kleiderschrank-App; hier nur der Weg dorthin und (falls verbunden) der erste Look für heute.
+const KLEIDERSCHRANK = "https://kleiderschrank-kropf.pages.dev";
 async function seiteKleider() {
   $("#titel").textContent = "Kleiderschrank";
-  const [s, o] = await Promise.all([werkzeug("kleiderschrank_app"), werkzeug("outfit_vorschlagen", {}).catch(() => null)]);
-  const nachId = Object.fromEntries(s.teile.map((t) => [t.id, t]));
+  const o = await werkzeug("outfit_vorschlagen", {}).catch(() => null);
   let h = `<p><a href="#ich" style="color:var(--akzent)">‹ Zurück</a></p>`;
-  if (o && (o.teile || []).length) h += karte("👕 Heute anziehen", `<p class="hinweis" style="margin-top:0">${esc(o.wetter || "")}${o.grund ? " · " + esc(o.grund) : ""}</p>` +
-    `<div style="display:flex;gap:10px;flex-wrap:wrap">` + o.teile.map((t) => `<div style="width:76px;text-align:center">${bildKachel(nachId[t.id] || t, 76)}` +
-      `<div class="hinweis" style="margin-top:4px">${esc(t.name)}</div></div>`).join("") + `</div>` +
-    `<p class="hinweis">Passt gut zusammen oder gar nicht? Sag es im Manager-Chat – ich lerne daraus.</p>`);
-  if ((s.foto_wunsch || []).length) h += karte("📸 Diesen Monat bitte fotografieren", s.foto_wunsch.map((t) =>
-    `<div class="zeile" style="align-items:center;gap:10px"><div class="l">${esc(t.name)}<div class="hinweis">${esc(t.grund)}</div></div>` +
-    `<label class="mini" style="cursor:pointer">📷<input type="file" accept="image/*" capture="environment" data-foto="${esc(t.id)}" style="display:none"></label></div>`).join("") +
-    `<p class="hinweis">Mehr braucht es nicht: Der Manager schaut sich die Fotos beim monatlichen Kleider-Check an und sagt dir, was ersetzt werden sollte.</p>`);
-  else if (s.ohne_foto) h += `<p class="hinweis">${s.ohne_foto} Teil(e) ohne Foto – tipp auf 📷, um eins aufzunehmen.</p>`;
-  const gruppen = {};
-  for (const t of s.teile) (gruppen[t.kategorie] ||= []).push(t);
-  for (const [k, liste] of Object.entries(gruppen)) {
-    h += karte(KLEID_NAMEN[k] || k, liste.map((t) => `<div class="zeile" style="align-items:center;gap:10px">${bildKachel(t)}` +
-      `<div class="l">${esc(t.name)}<div class="hinweis">${[t.farbe, t.status === "verkauf" ? "im Verkauf" : t.status === "waesche" ? "in der Wäsche" : ""].filter(Boolean).map(esc).join(" · ")}</div></div>` +
-      `<label class="mini" style="cursor:pointer">📷<input type="file" accept="image/*" capture="environment" data-foto="${esc(t.id)}" style="display:none"></label></div>`).join(""));
-  }
-  if (!s.teile.length) h += karte("", `<p class="hinweis">Noch keine Kleidung erfasst – schick im Manager-Chat ein Foto deines Schranks oder einzelner Teile.</p>`);
+  h += karte("👕 Kleiderschrank-App", `<p class="hinweis" style="margin-top:0">Deine Kleidung mit Fotos, Outfits für heute, Wäsche und Regeln – alles in der Kleiderschrank-App. ` +
+    `Der Manager liest und schreibt dort mit (frag im Chat: „Was soll ich heute anziehen?“).</p>` +
+    `<a class="knopf" href="${KLEIDERSCHRANK}" target="_blank" rel="noopener" style="display:flex;align-items:center;justify-content:center;text-decoration:none">Kleiderschrank öffnen</a>`);
+  const look = o && (o.looks || [])[0];
+  if (look) h += karte(`Heute anziehen${o.anlass ? " · " + esc(o.anlass) : ""}`, (o.wetter ? `<p class="hinweis" style="margin-top:0">${esc(o.wetter)}</p>` : "") +
+    look.teile.map((t) => `<div class="zeile"><div class="l">${esc(t.titel)}<div class="hinweis">${esc(t.kategorie || "")}</div></div></div>`).join("") +
+    (look.kernsatz ? `<p class="hinweis">${esc(look.kernsatz)}</p>` : "") +
+    `<p class="hinweis"><a href="${KLEIDERSCHRANK}/#/heute" target="_blank" rel="noopener" style="color:var(--akzent)">Alle Looks in der App ›</a></p>`);
   return h;
 }
 async function seiteMitbringsel() {
@@ -1035,10 +1024,10 @@ function verkleinern(datei, max, qualitaet) {
 }
 document.addEventListener("click", async (ev) => {
   const d = ev.target.dataset || {};
-  const id = d.bild || d.mbild;
+  const id = d.mbild;
   if (!id) return;
   try {
-    const r = await werkzeug(d.mbild ? "mitbringsel_foto" : "kleidung_foto", { id });
+    const r = await werkzeug("mitbringsel_foto", { id });
     if (!r.bild) return;
     const o = document.createElement("div");
     o.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;z-index:50";
@@ -1049,13 +1038,13 @@ document.addEventListener("click", async (ev) => {
 });
 document.addEventListener("change", async (ev) => {
   const d = ev.target.dataset || {};
-  const id = d.foto || d.mfoto;
+  const id = d.mfoto;
   if (!id || !ev.target.files || !ev.target.files[0]) return;
   try {
     toast("Foto wird gespeichert …");
     const datei = ev.target.files[0];
-    const [vorschau, bild] = await Promise.all([verkleinern(datei, d.mfoto ? 240 : 160, 0.7), verkleinern(datei, 700, 0.75)]);
-    await werkzeug(d.mfoto ? "mitbringsel_foto" : "kleidung_foto", { id, vorschau, bild });
+    const [vorschau, bild] = await Promise.all([verkleinern(datei, 240, 0.7), verkleinern(datei, 700, 0.75)]);
+    await werkzeug("mitbringsel_foto", { id, vorschau, bild });
     toast("Foto gespeichert");
     await zeigen();
   } catch (e) {
@@ -1069,7 +1058,7 @@ async function seiteIch() {
   const sterne = (n, feld, icons) => `<div style="display:flex;justify-content:space-between">` +
     icons.map((e, i) => tun(`<span style="font-size:22px">${e}</span>`, "gesundheit_erfassen", { [feld]: i + 1 })).join("") + `</div>`;
   let h = `<p><a href="#start" style="color:var(--akzent)">‹ Zurück</a></p>`;
-  h += `<div class="karte" style="padding:4px 14px">${zeile("👕 Kleiderschrank", "Fotos, Outfit für heute", "›", "leise", 'data-seite="kleider"')}</div>`;
+  h += `<div class="karte" style="padding:4px 14px">${zeile("👕 Kleiderschrank", "Link zur App, Outfit für heute", "›", "leise", 'data-seite="kleider"')}</div>`;
   const ub = await werkzeug("ueberblick").catch(() => null);
   const tr = ub && ub.heute_ernaehrung;
   if (tr) h += karte("Heute getrunken & gegessen", zeile("💧 Getrunken", esc(tr.getrunken), tun("+250 ml", "gesundheit_erfassen", { getrunken_ml: 250 }) +
@@ -1245,7 +1234,7 @@ async function seiteRezept() {
 async function seiteFilme() {
   $("#titel").textContent = "Filme & Serien";
   const t = unter.filme;
-  let h = reiter([["tipp", "Was schauen?"], ["freunde", "Mit Freunden"], ["weiter", "Weiterschauen"], ["gesehen", "Gesehen"], ["statistik", "Statistik"]], t, "filme");
+  let h = reiter([["tipp", "Was schauen?"], ["freunde", "Mit Freunden"], ["weiter", "Weiterschauen"], ["gesehen", "Gesehen"], ["bewertungen", "Bewertungen"], ["statistik", "Statistik"]], t, "filme");
   const film = (x, extra = "") => zeile(esc(x.titel) + (x.jahr ? ` <span class="leise">${x.jahr}</span>` : ""),
     [x.typ === "serie" ? "Serie" + (x.folgen ? " · " + x.folgen : "") : (x.laufzeit_min ? x.laufzeit_min + " Min." : "Film"),
      (x.genres || []).join(", "), x.naechste_folge ? `weiter: S${x.naechste_folge.staffel} F${x.naechste_folge.folge}` : "", x.warum || ""].filter(Boolean).map(esc).join(" · ") +
@@ -1276,6 +1265,8 @@ async function seiteFilme() {
     h += v.length ? karte("Mit " + wer + " schauen", v.map((x) => film(x, knoepfe(x))).join("")) : leer("Keine Vorschläge");
     if (info.lieblingsgenres) h += karte(wer + " mag", info.lieblingsgenres.map((g) => `<span class="chip ok">${esc(g)}</span>`).join("") +
       (info.gefaellt ? `<p class="hinweis">${esc(info.gefaellt.slice(0, 12).join(", "))}${info.gefaellt.length > 12 ? " …" : ""}</p>` : ""));
+  } else if (t === "bewertungen") {
+    h += await filmBewertungen();
   } else if (t === "statistik") {
     const s = await werkzeug("filme_statistik");
     h += karte("Gesehen", zeile("Filme", "", s.filme_gesehen) + zeile("Serien", "", s.serien_gesehen) + zeile("Folgen", "", s.folgen_gesehen) +
@@ -1288,6 +1279,48 @@ async function seiteFilme() {
     const l = await werkzeug("filme_anzeigen", { ...f, ...(suche ? { text: suche } : {}), max: 100 });
     h += l.titel.length ? karte(`${l.anzahl} Titel`, l.titel.map(film).join("")) : leer("Nichts gefunden");
   }
+  return h;
+}
+
+// Filme → Bewertungen: wer hat welchen Film wie bewertet (Film suchen) und je Person alle Filme nach Note
+const URTEIL = { gefaellt: "gefällt", gefaellt_nicht: "gefällt nicht" };
+const noteText = (b) => b.note ? `<span class="note">${b.note}</span>` : `<span class="note leise">${b.urteil === "gefaellt" ? "👍" : "👎"}</span>`;
+const komma = (x) => String(x).replace(".", ",");
+async function filmBewertungen() {
+  let h = `<input type="search" id="suche" placeholder="Film eingeben …" value="${esc(suche)}">`;
+  if (suche.length >= 2) {
+    const r = await werkzeug("film_bewertungen", { titel: suche });
+    h += r.titel.length ? r.titel.map((x) => karte("", `<div class="zeile" style="border:0;padding-top:0"><div class="l"><b>${esc(x.titel)}</b>` +
+        `<small>${[x.jahr, x.typ === "serie" ? "Serie" : "Film", x.anzahl ? x.anzahl + (x.anzahl === 1 ? " Bewertung" : " Bewertungen") : ""].filter(Boolean).join(" · ")}</small></div>` +
+        `<div class="r">${x.schnitt ? `<span class="leise">Ø</span> <span class="note">${komma(x.schnitt)}</span>` : ""}</div></div>` +
+        (x.bewertungen.length ? x.bewertungen.map((b) => zeile(b.ich ? "<b>Ich</b>" : esc(b.person), b.note ? "" : URTEIL[b.urteil], noteText(b), "",
+          `data-bewer="${esc(b.ich ? "Ich" : b.person)}"`)).join("") : `<p class="hinweis">Noch von niemandem bewertet.</p>`))).join("")
+      : leer(`Kein Film zu „${suche}“ in deiner Sammlung`);
+  }
+  const wer = zustand.bewPerson;
+  if (!wer) {
+    const l = (await werkzeug("film_bewertungen")).personen || [];
+    return h + (l.length ? karte("Personen", l.map((p) => zeile(p.ich ? "<b>Ich</b>" : esc(p.person),
+      p.anzahl ? `${p.anzahl} Titel${p.mit_note < p.anzahl ? ` · ${p.mit_note} mit Note` : ""}` : "noch nichts bewertet",
+      p.schnitt ? `<span class="leise">Ø</span> ${komma(p.schnitt)} ›` : "›", "", `data-bewer="${esc(p.person)}"`)).join(""))
+      : leer("Noch keine Bewertungen – im Chat: „Mein Bruder fand Dune 9 von 10“"));
+  }
+  const r = await werkzeug("film_bewertungen", { person: wer });
+  h += `<p><a href="#filme" data-bewer="" style="color:var(--akzent)">‹ Alle Personen</a></p>`;
+  if (r.rueckfrage) return h + leer(r.rueckfrage + " " + (r.kandidaten || []).join(", "));
+  const noten = r.noten || {};
+  const schluessel = Object.keys(noten).filter((k) => /^\d+$/.test(k)).sort((a, b) => b - a)
+    .concat(["gefaellt", "gefaellt_nicht"].filter((k) => noten[k]));
+  const filter = schluessel.includes(zustand.bewNote) ? zustand.bewNote : "";
+  h += karte("", `<div class="zeile" style="border:0;padding:0"><div class="l"><b style="font-size:18px">${r.ich ? "Meine Bewertungen" : esc(r.person)}</b>` +
+    `<small>${r.anzahl} Titel${r.mit_note < r.anzahl ? ` · ${r.mit_note} mit Note` : ""}</small></div>` +
+    `<div class="r">${r.schnitt ? `<span class="leise">Ø</span> <span class="note">${komma(r.schnitt)}</span>` : ""}</div></div>`);
+  if (!r.anzahl) return h + leer(r.ich ? "Du hast noch nichts bewertet – im Chat: „Dune 9 von 10“"
+    : `${r.person} hat noch nichts bewertet – im Chat: „${r.person} fand Dune 9 von 10“`);
+  h += reiter([["", "Alle"], ...schluessel.map((k) => [k, (URTEIL[k] ? (k === "gefaellt" ? "👍 " : "👎 ") : "") + (URTEIL[k] ? "" : k) + ` (${noten[k]})`])], filter, "bewnote");
+  const gruppen = r.gruppen.filter((g) => !filter || String(g.note ?? g.urteil) === filter);
+  h += gruppen.map((g) => karte(g.gruppe + ` · ${g.anzahl}`, g.titel.map((x) =>
+    zeile(esc(x.titel), [x.jahr, x.typ === "serie" ? "Serie" : ""].filter(Boolean).join(" · "), g.note ? `<span class="note">${g.note}</span>` : noteText(g))).join(""))).join("");
   return h;
 }
 
@@ -1430,7 +1463,7 @@ document.addEventListener("submit", async (ev) => {
 });
 
 document.addEventListener("click", (ev) => {
-  const z = ev.target.closest("[data-filmtyp],[data-kal],[data-kaltag],[data-leute],[data-seite],[data-geld],[data-kueche],[data-filme],[data-person],[data-rezept],[data-geh],[data-konto],[data-alle],[data-laden]");
+  const z = ev.target.closest("[data-bewer],[data-bewnote],[data-filmtyp],[data-kal],[data-kaltag],[data-leute],[data-seite],[data-geld],[data-kueche],[data-filme],[data-person],[data-rezept],[data-geh],[data-konto],[data-alle],[data-laden]");
   if (!z) return;
   ev.preventDefault();
   const d = z.dataset;
@@ -1440,6 +1473,8 @@ document.addEventListener("click", (ev) => {
   if (d.filme) { unter.filme = d.filme; suche = ""; }
   if (d.person) zustand.person = d.person;
   if (d.filmtyp !== undefined) zustand.filmTyp = d.filmtyp;
+  if (d.bewer !== undefined) { zustand.bewPerson = d.bewer; zustand.bewNote = ""; unter.filme = "bewertungen"; suche = ""; }
+  if (d.bewnote !== undefined) { zustand.bewNote = d.bewnote; return zeigen(); }
   if (d.konto) { zustand.kontoFilter = d.konto; unter.geld = "buchungen"; }
   if (d.alle) zustand.kontoFilter = null;
   if (d.laden !== undefined) { zustand.laden = d.laden; return zeigen(); }
