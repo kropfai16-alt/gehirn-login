@@ -65,9 +65,17 @@ font-weight:600;cursor:pointer;margin-top:14px}
 .formular{display:flex;gap:8px;flex-wrap:wrap}
 .formular input,.formular select{flex:1;min-width:0;height:42px;border-radius:12px;border:1px solid var(--linie);background:var(--karte2);color:var(--text);padding:0 12px;font-size:16px}
 .formular .mini{height:42px;margin:0}
+#stand{display:flex;align-items:center;gap:8px;width:calc(100% - 32px);max-width:728px;margin:10px auto 0;padding:9px 14px;border-radius:14px;border:1px solid var(--linie);
+background:var(--karte2);color:var(--gelb);font:inherit;font-size:13.5px;text-align:left;cursor:pointer}
+#stand[hidden]{display:none} #stand span{flex:1;min-width:0} #stand b{color:var(--akzent);font-weight:600;white-space:nowrap}
+details.mehr>summary{list-style:none;cursor:pointer;color:var(--akzent);font-size:13.5px;padding:10px 0;border-top:1px solid var(--linie)}
+details.mehr>summary::-webkit-details-marker{display:none} details.mehr>summary::after{content:" ▾"} details.mehr[open]>summary::after{content:" ▴"}
 #toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--akzent);color:var(--akzent-text);padding:9px 16px;border-radius:999px;
   font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:9}
 #toast.an{opacity:1}
+#toast.fehlt{left:14px;right:14px;top:calc(12px + env(safe-area-inset-top));bottom:auto;transform:none;background:#B3261E;color:#fff;border-radius:14px;padding:13px 16px;font-size:15px;font-weight:600;line-height:1.35}
+.katfrage{flex:1 1 100%;font-size:14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.katfrage span{flex:1 1 100%;color:var(--gelb)}
 input[type=search]{width:100%;height:42px;border-radius:14px;border:1px solid var(--linie);background:var(--karte);color:var(--text);
 padding:0 14px;font-size:15px;margin:0 0 12px;outline:none}
 .schritt{padding:6px 0 6px 28px;position:relative;border-top:1px solid var(--linie)}
@@ -95,7 +103,8 @@ padding:14px 16px calc(18px + env(safe-area-inset-bottom));max-height:86vh;overf
 </head>
 <body>
 <header><h1 id="titel">Manager</h1><button id="sucheknopf" title="Suche" hidden>🔍</button><button id="neu" title="Neu laden">↻</button><button id="ab" hidden style="display:none">Abmelden</button></header>
-<div id="toast"></div>
+<div id="toast" role="status"></div>
+<button id="stand" aria-live="polite" hidden></button>
 <main id="inhalt"><p class="leer">Lädt …</p></main>
 <nav id="nav" hidden>
   <button data-seite="start"><span>🏠</span>Heute</button>
@@ -132,13 +141,37 @@ function laden() { try { return JSON.parse(localStorage.getItem(SPEICHER) || "{}
 function sichern(z) { try { localStorage.setItem(SPEICHER, JSON.stringify(z)); } catch { } }
 let zustand = laden();
 
+// ---------- Netz: deutsche Meldungen, Zeitlimit nur beim Lesen ----------
+const LESE_LIMIT = 15000;
+const NETZ = { netz: "Keine Verbindung – bitte das Internet prüfen", zeit: "Der Server braucht zu lange – bitte gleich nochmal versuchen", server: "Der Server antwortet gerade nicht" };
+let netzFehler = 0;   // zählt mit, damit eine Seite merkt, dass ein Teil von ihr nicht geladen wurde
+/** Fehler der Verbindung (e.netz = netz | zeit | server) – im Unterschied zu einer Absage des Servers. */
+function netzProblem(art, status) {
+  netzFehler++;
+  return Object.assign(new Error(NETZ[art] + (status ? ` (${status})` : "")), { netz: art, status });
+}
+/** fetch samt Inhalt; j = JSON oder null. Wirft netzProblem, wenn keine Antwort kam. limit = Millisekunden (0 = ohne Zeitlimit). */
+async function abruf(url, opt, limit = 0) {
+  const ab = limit ? new AbortController() : null;
+  const uhr = ab && setTimeout(() => ab.abort(), limit);
+  try {
+    const r = await fetch(url, ab ? { ...opt, signal: ab.signal } : opt);
+    const text = await r.text();
+    let j = null;
+    try { j = JSON.parse(text); } catch { }
+    return { ok: r.ok, status: r.status, j };
+  } catch {
+    throw netzProblem(ab && ab.signal.aborted ? "zeit" : "netz");
+  } finally { clearTimeout(uhr); }
+}
+
 // ---------- Anmeldung (OAuth 2.1 mit PKCE, wie der Chat) ----------
 async function anmelden() {
   if (!zustand.client_id) {
-    const r = await fetch(SERVER + "/register", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ client_name: "Manager-App", redirect_uris: [RUECK] }) });
-    if (!r.ok) throw new Error("Registrierung fehlgeschlagen");
-    zustand.client_id = (await r.json()).client_id;
+    const r = await abruf(SERVER + "/register", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_name: "Manager-App", redirect_uris: [RUECK] }) }, LESE_LIMIT);
+    if (!r.ok || !r.j) throw netzProblem("server", r.status);
+    zustand.client_id = r.j.client_id;
   }
   const verifier = zufall(48);
   const state = zufall(16);
@@ -151,15 +184,21 @@ async function anmelden() {
   location.href = u.toString();
 }
 
+/** true = Token da, false = Zugang wirklich ungültig (invalid_grant); alles andere (kein Netz, 503, Hotspot-Seite) wirft und meldet nicht ab. */
 async function tokenHolen(params) {
-  const r = await fetch(SERVER + "/token", { method: "POST", body: new URLSearchParams({ client_id: zustand.client_id, ...params }) });
-  if (!r.ok) return false;
-  const t = await r.json();
-  zustand.access = t.access_token;
-  zustand.refresh = t.refresh_token;
-  zustand.ablauf = Date.now() + (t.expires_in - 60) * 1000;
-  sichern(zustand);
-  return true;
+  const vorher = zustand;
+  const r = await abruf(SERVER + "/token", { method: "POST", body: new URLSearchParams({ client_id: zustand.client_id, ...params }) }, LESE_LIMIT);
+  if (zustand !== vorher) return false;   // inzwischen abgemeldet: Schlüssel nicht wieder ablegen
+  const t = r.j;
+  if (r.ok && t && t.access_token) {
+    zustand.access = t.access_token;
+    zustand.refresh = t.refresh_token;
+    zustand.ablauf = Date.now() + (t.expires_in - 60) * 1000;
+    sichern(zustand);
+    return true;
+  }
+  if (t && t.error === "invalid_grant") return false;
+  throw netzProblem("server", r.status);
 }
 
 async function rueckkehrPruefen() {
@@ -173,33 +212,114 @@ async function rueckkehrPruefen() {
   if (!ok) throw new Error("Anmeldung fehlgeschlagen, bitte erneut");
 }
 
+let erneuern = null;   // mehrere Aufrufe gleichzeitig: nur eine Erneuerung
 async function gueltigesToken() {
   if (zustand.access && Date.now() < (zustand.ablauf || 0)) return zustand.access;
-  if (zustand.refresh && await tokenHolen({ grant_type: "refresh_token", refresh_token: zustand.refresh })) return zustand.access;
-  return null;
+  if (!zustand.refresh) return null;
+  erneuern = erneuern || (async () => {
+    // Ein zweites Fenster hat schon erneuert? Gleich dessen Token nehmen – ein ersetztes würde der Server als alten Schlüssel melden.
+    const g = laden();
+    if (g.refresh && g.client_id === zustand.client_id && g.refresh !== zustand.refresh) {
+      Object.assign(zustand, { access: g.access, refresh: g.refresh, ablauf: g.ablauf });
+      if (g.access && Date.now() < (g.ablauf || 0)) return g.access;
+    }
+    const alt = zustand.refresh;
+    if (await tokenHolen({ grant_type: "refresh_token", refresh_token: alt })) return zustand.access;
+    // Währenddessen hat ein zweites Fenster erneuert? Dann mit dessen Token weiter statt abzumelden.
+    const neu = laden().refresh;
+    if (neu && neu !== alt && await tokenHolen({ grant_type: "refresh_token", refresh_token: neu })) return zustand.access;
+    lokalLeeren();   // z. B. von einem anderen Gerät aus abgemeldet: auch die gemerkten Seiten weg
+    return null;
+  })().finally(() => { erneuern = null; });
+  return erneuern;
 }
 
-// ---------- Werkzeuge des Gehirns aufrufen (nur lesende) ----------
+/** Schlüssel und gemerkte Daten auf diesem Gerät löschen; bleibt: die Gerätekennung und offene Sendungen (gegen doppeltes Buchen). */
+function lokalLeeren() {
+  zustand = { client_id: zustand.client_id, ...(zustand.unklar ? { unklar: zustand.unklar } : {}) };
+  sichern(zustand);
+  schnell = null;
+  seitenCache = {};
+  try { localStorage.removeItem(SEITEN_KEY); } catch { }
+}
+/** Abmelden: hier sofort, und am Server gesperrt – sonst gälte ein ausgelesener Schlüssel noch bis zu 90 Tage. */
+async function abmelden() {
+  const g = laden();   // ein zweites Fenster kann schon erneuert haben: dann gilt nur noch dessen Schlüssel
+  const token = (g.client_id === zustand.client_id && g.refresh) || zustand.refresh || zustand.access;
+  lokalLeeren();
+  zeigeLogin();
+  if (!token) return;
+  try {
+    const r = await abruf(SERVER + "/revoke", { method: "POST", body: new URLSearchParams({ token }) }, LESE_LIMIT);
+    if (!r.ok) throw netzProblem("server", r.status);
+  } catch {
+    if (!zustand.refresh && $("#login")) zeigeLogin("Hier abgemeldet, der Server war aber nicht erreichbar. Beende den Zugang dort später auf einem angemeldeten Gerät unter Mehr → Verbundene Geräte.");
+  }
+}
+
+// ---------- Werkzeuge des Gehirns aufrufen ----------
 let rpcId = 0;
-async function werkzeug(name, args = {}) {
+/** Lesen: höchstens 15 s. schluessel (nur beim Schreiben, siehe schreiben()): ohne Zeitlimit, der Server führt jeden Schlüssel nur einmal aus. */
+async function werkzeug(name, args = {}, schluessel = null) {
   let token = await gueltigesToken();
   if (!token) throw new Error("ANMELDEN");
-  const rufe = (t) => fetch(SERVER, { method: "POST", headers: { authorization: "Bearer " + t, "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "tools/call", params: { name, arguments: args } }) });
+  const rufe = async (t) => {
+    try {
+      const r = await abruf(SERVER, { method: "POST", headers: { authorization: "Bearer " + t, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "tools/call", params: { name, arguments: args, ...(schluessel ? { _meta: { "gehirn/schluessel": schluessel } } : {}) } }) },
+        schluessel ? 0 : LESE_LIMIT);
+      if (r.status === 401 || (r.ok && r.j)) return r;
+      throw netzProblem("server", r.status);
+    } catch (e) { e.gesendet = !(e.status >= 400 && e.status < 500 && e.status !== 408); throw e; }   // 4xx = abgelehnt, sonst offen
+  };
   let r = await rufe(token);
-  if (r.status === 401) {
-    zustand.ablauf = 0;
+  if (r.status === 401) {   // nicht ausgeführt: Token erneuern und genau einmal wiederholen
+    if (zustand.access === token) zustand.ablauf = 0;
     token = await gueltigesToken();
     if (!token) throw new Error("ANMELDEN");
     r = await rufe(token);
+    if (r.status === 401) throw netzProblem("server", 401);
   }
-  if (!r.ok) throw new Error(`Server antwortet nicht (${r.status})`);
-  const j = await r.json();
+  const j = r.j;
   if (j.error) throw new Error(j.error.message);
   const daten = JSON.parse(j.result.content[0].text);
   if (j.result.isError) throw new Error(daten.fehler || "Fehler");
   return daten;
 }
+// Schreiben: nie von selbst wiederholen. Kam keine Antwort, ist offen, ob gespeichert wurde – das wird gesagt, und sendet der Nutzer
+// dasselbe innerhalb von 10 Minuten nochmal, geht derselbe Schlüssel mit: Der Server führt es dann nicht ein zweites Mal aus.
+const UNKLAR_MS = 10 * 60000;
+async function schreiben(name, args) {
+  let was = name + JSON.stringify(args);
+  if (was.length > 500) was = `${name}#${was.length}#${[...was].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 0)}`;   // Fotos: nur eine Prüfsumme merken
+  const jetzt = Date.now();
+  const merken = (x) => {
+    const u = Object.fromEntries(Object.entries(zustand.unklar || {}).filter(([k, v]) => k !== was && Math.abs(jetzt - v.z) < UNKLAR_MS));
+    if (x) u[was] = x;
+    zustand.unklar = u;
+    sichern(zustand);
+  };
+  const vorher = (zustand.unklar || {})[was], warOffen = !!vorher && Math.abs(jetzt - vorher.z) < UNKLAR_MS;
+  const schluessel = warOffen ? vorher.k : zufall(18), ohneNetz = navigator.onLine === false;
+  merken({ k: schluessel, z: jetzt });   // schon vor dem Senden: Wird die App mittendrin beendet, gilt es auch als offen
+  const uhr = setTimeout(() => toast("Speichert noch – die Verbindung ist langsam …"), LESE_LIMIT);
+  try {
+    const r = await werkzeug(name, args, schluessel);
+    merken(null);
+    return r;
+  } catch (e) {
+    const keineAntwort = e.netz || e.message === "ANMELDEN";
+    // War schon ein früherer Versuch offen, bleibt es offen, bis der Server antwortet – auch wenn dieser Versuch gar nicht erst hinausging
+    if (keineAntwort && (warOffen || (e.netz && e.gesendet && !(ohneNetz && navigator.onLine === false)))) {
+      if (!e.netz) throw e;
+      throw Object.assign(new Error("Unklar, ob gespeichert – bitte prüfen. Nochmal senden geht, doppelt wird dabei nichts."), { unklar: true });
+    }
+    merken(null);
+    if (e.netz) throw new Error("Nicht gespeichert: " + e.message);
+    throw e;
+  } finally { clearTimeout(uhr); }
+}
+const SCHON = "Das war schon gespeichert – nichts doppelt eingetragen";
 
 // ---------- Darstellung ----------
 const karte = (titel, inhalt) => `<section class="karte">${titel ? `<h2>${esc(titel)}</h2>` : ""}${inhalt}</section>`;
@@ -208,11 +328,67 @@ const zeile = (l, sub, r, cls = "", attr = "") =>
 // Knopf, der ein Werkzeug aufruft (Ändern in der App); frage = Rückfrage vor dem Ausführen.
 const tun = (text, werkzeugName, args, frage = "", cls = "") =>
   `<button class="mini ${cls}" data-tun="${werkzeugName}" data-args="${esc(JSON.stringify(args))}"${frage ? ` data-frage="${esc(frage)}"` : ""}>${text}</button>`;
-function toast(t) {
+// Kurze Meldung. Fehler (fehler=true): rot, oben über die ganze Breite und lange genug zum Lesen.
+let toastTimer;
+function toast(t, fehler = false) {
   const el = $("#toast");
+  clearTimeout(toastTimer);
+  el.setAttribute("role", fehler ? "alert" : "status");
+  el.classList.toggle("fehlt", fehler);
   el.textContent = t;
   el.classList.add("an");
-  setTimeout(() => el.classList.remove("an"), 1800);
+  toastTimer = setTimeout(() => el.classList.remove("an"), fehler ? Math.max(6000, t.length * 80) : 2500);
+}
+const fehlt = (t) => toast(t, true);
+// ---------- Beträge und Kategorien in den Formularen Buchen und Umbuchen ----------
+/** Betrag in deutscher Schreibweise → Cent: „1.200“ = 1200 €, „1.234,56“, „12,5“ und „12.50“ = 12,50 €. Wirft bei Unklarem und Negativem. */
+function betragCent(eingabe, negativ) {
+  const s = String(eingabe ?? "").replace(/€|\beur(o)?\b/gi, "").replace(/\s/g, "").replace(/[−–]/g, "-");
+  if (!s) throw new Error("Betrag fehlt");
+  const z = s.replace(/^[+-]/, "");
+  let zahl;
+  if (/^\d+([.,]\d{1,2})?$/.test(z)) zahl = z.replace(",", ".");                              // 7 · 12,5 · 12.50
+  else if (/^[1-9]\d{0,2}(\.\d{3})+(,\d{1,2})?$/.test(z)) zahl = z.replace(/\./g, "").replace(",", ".");   // 1.200 · 1.234,56
+  else if (/^\d+,\d{3}$/.test(z)) throw new Error(`„${eingabe}“ ist nicht eindeutig – Tausender mit Punkt (1.234), Cent mit Komma (1,23)`);
+  else throw new Error(`Betrag „${eingabe}“ nicht verstanden – bitte so: 12,50 oder 1.200`);
+  const cent = Math.round(Number(zahl) * 100);
+  if (!cent) throw new Error("Betrag fehlt");
+  if (s[0] === "-") throw new Error(negativ);
+  return cent;
+}
+/** Tippfehler-Abstand zweier Wörter (Levenshtein, vertauschte Nachbarn zählen einmal). */
+function abstand(a, b) {
+  const d = [...Array(a.length + 1)].map((_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let k = 1; k <= b.length; k++) d[0][k] = k;
+  for (let i = 1; i <= a.length; i++) for (let k = 1; k <= b.length; k++) {
+    d[i][k] = Math.min(d[i - 1][k] + 1, d[i][k - 1] + 1, d[i - 1][k - 1] + (a[i - 1] === b[k - 1] ? 0 : 1));
+    if (i > 1 && k > 1 && a[i - 1] === b[k - 2] && a[i - 2] === b[k - 1]) d[i][k] = Math.min(d[i][k], d[i - 2][k - 2] + 1);
+  }
+  return d[a.length][b.length];
+}
+/** Bekannte Kategorie, die am ehesten gemeint war (oder undefined). */
+function kategorieAehnlich(name, liste) {
+  const n = name.toLowerCase();
+  const [bester] = liste.map((k) => { const x = k.toLowerCase(); return [k, n.length >= 3 && (x.startsWith(n) || n.startsWith(x)) ? 0.5 : abstand(n, x)]; })
+    .sort((x, y) => x[1] - y[1]);
+  return bester && bester[1] <= Math.max(1, Math.floor(n.length / 3)) ? bester[0] : undefined;
+}
+/** Fragt im Formular nach, statt eine vertippte Kategorie still anzulegen. */
+function kategorieFragen(f, name, vorschlag) {
+  f.querySelector(".katfrage")?.remove();
+  const o = document.createElement("div");
+  o.className = "katfrage";
+  o.setAttribute("role", "alert");
+  o.innerHTML = `<span>Die Kategorie „${esc(name)}“ gibt es noch nicht.${vorschlag ? ` Meintest du „${esc(vorschlag)}“?` : ""}</span>` +
+    (vorschlag ? `<button type="button" class="mini" data-kat="${esc(vorschlag)}">${esc(vorschlag)}</button>` : "") +
+    `<button type="button" class="mini${vorschlag ? " leise" : ""}" data-kat="${esc(name)}" data-katneu="1">„${esc(name)}“ neu anlegen</button>`;
+  f.insertBefore(o, f.querySelector(".senden"));
+  o.querySelectorAll("button").forEach((b) => b.onclick = () => {
+    f.kategorie.value = b.dataset.kat;
+    if (b.dataset.katneu) f.dataset.katneu = b.dataset.kat;
+    o.remove();
+    f.requestSubmit();
+  });
 }
 const leer = (t) => `<p class="leer">${esc(t)}</p>`;
 const reiter = (liste, aktiv, name) => `<div class="reiter">${liste.map(([k, t]) =>
@@ -246,7 +422,9 @@ let schnell = zustand.schnell || null, blattReiter = "ausgabe";
 async function schnellLaden() {
   try {
     schnell = await werkzeug("app_schnell");
-  } catch {
+  } catch (e) {
+    if (e.message === "ANMELDEN") return zeigeLogin();
+    if (e.netz) { netzFehler--; return; }   // gehört nicht zur gezeigten Seite
     try {  // älterer Server: Konten und Kategorien einzeln holen
       const [k, kats] = await Promise.all([werkzeug("konten_anzeigen"), werkzeug("kategorien_anzeigen")]);
       schnell = { konten: k.konten.map((x) => ({ konto: x.konto, art: x.art })), kategorien: kats.map((x) => x.kategorie), haeufig: [] };
@@ -262,8 +440,8 @@ function blattZeigen() {
   const opt = (liste, w) => liste.map((x) => `<option${x.konto === w ? " selected" : ""}>${esc(x.konto)}</option>`).join("");
   let h = reiter([["ausgabe", "Ausgabe"], ["einnahme", "Einnahme"], ["umbuchen", "Umbuchen"], ["einkauf", "Einkauf"], ["trinken", "Trinken"], ["aufgabe", "Aufgabe"]], blattReiter, "blatt");
   if (blattReiter === "ausgabe" || blattReiter === "einnahme") {
-    const hf = blattReiter === "ausgabe" ? (s.haeufig || []).slice(0, 8) : [];
-    if (hf.length) h += `<div style="margin:0 0 10px">` + hf.map((x, i) =>
+    const hf = blattReiter === "ausgabe" ? (s.haeufig || []).map((x, i) => [x, i]).filter(([x]) => x.betrag_cent > 0).slice(0, 8) : [];   // ohne Erstattungen
+    if (hf.length) h += `<div style="margin:0 0 10px">` + hf.map(([x, i]) =>
       `<button type="button" class="chip klick" data-hf="${i}" style="border:0;font-size:13px;padding:5px 10px">${esc(x.notiz)} · ${eur(x.betrag_cent)}</button>`).join("") + `</div>`;
     h += `<form class="formular" data-form="buchen"><input type="hidden" name="art" value="${blattReiter}">` +
       `<input name="betrag" inputmode="decimal" placeholder="Betrag €" required style="flex:1 1 35%">` +
@@ -272,12 +450,12 @@ function blattZeigen() {
       `<input name="kategorie" list="katliste" placeholder="Kategorie" autocomplete="off" style="flex:1 1 45%"><datalist id="katliste">${s.kategorien.map((x) => `<option value="${esc(x)}">`).join("")}</datalist>` +
       `<select name="konto" style="flex:1 1 45%">${opt(zahlbar, wahl)}</select>` +
       `<input name="gilt_am" type="date" style="flex:1 1 45%" title="Datum (leer = heute)">` +
-      `<button class="mini" style="flex:1 1 45%;background:var(--akzent);color:var(--akzent-text);font-weight:600">${blattReiter === "ausgabe" ? "Ausgabe buchen" : "Einnahme buchen"}</button></form>`;
+      `<button class="mini senden" style="flex:1 1 45%;background:var(--akzent);color:var(--akzent-text);font-weight:600">${blattReiter === "ausgabe" ? "Ausgabe buchen" : "Einnahme buchen"}</button></form>`;
   } else if (blattReiter === "umbuchen") {
     h += `<form class="formular" data-form="umbuchen"><select name="von" style="flex:1 1 45%">${opt(s.konten, wahl)}</select>` +
       `<select name="nach" style="flex:1 1 45%">${opt(s.konten, (s.konten.find((x) => x.konto !== wahl) || {}).konto)}</select>` +
       `<input name="betrag" inputmode="decimal" placeholder="Betrag €" required style="flex:1 1 45%"><input name="notiz" placeholder="Notiz (optional)" style="flex:1 1 45%">` +
-      `<button class="mini" style="flex:1 1 100%;background:var(--akzent);color:var(--akzent-text);font-weight:600">Umbuchen</button></form>`;
+      `<button class="mini senden" style="flex:1 1 100%;background:var(--akzent);color:var(--akzent-text);font-weight:600">Umbuchen</button></form>`;
   } else if (blattReiter === "einkauf") {
     h += `<form class="formular" data-form="einkauf"><input name="text" placeholder="Was fehlt? Mehreres mit Komma (Milch, Eier)" autocomplete="off" style="flex:1 1 100%">` +
       `<label style="flex:1 1 40%;display:flex;align-items:center;gap:6px"><input type="checkbox" name="eilig" style="width:20px;height:20px;flex:none;padding:0;margin:0"> eilig</label>` +
@@ -323,9 +501,77 @@ function cacheMerken(key, h, titel) {
   try { localStorage.setItem(SEITEN_KEY, JSON.stringify(seitenCache)); } catch { seitenCache = { [key]: seitenCache[key] }; }
 }
 const SEITEN = () => ({ start: seiteStart, geld: seiteGeld, kueche: seiteKueche, filme: seiteFilme, rezept: seiteRezept, faehig: seiteFaehig, sport: seiteSport,
-  leute: seiteLeute, urlaub: seiteUrlaub, ich: seiteIch, woche: seiteWoche, kleider: seiteKleider, mitbringsel: seiteMitbringsel, mehr: seiteMehr, suche: seiteSuche, reisekarte: seiteReisekarte });
+  leute: seiteLeute, urlaub: seiteUrlaub, ich: seiteIch, woche: seiteWoche, kleider: seiteKleider, mitbringsel: seiteMitbringsel, mehr: seiteMehr, suche: seiteSuche, reisekarte: seiteReisekarte, geraete: seiteGeraete });
+// Hinweis über der Seite, solange sie nicht den frischen Stand zeigt; antippen = nochmal laden
+function standZeigen(text) {
+  const el = $("#stand");
+  el.hidden = !text;
+  el.innerHTML = text ? `<span>${esc(text)}</span><b>↻ Laden</b>` : "";
+}
+const uhrzeit = (z) => {
+  const d = new Date(z), t = d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString() ? t : d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) + ", " + t;
+};
+/** Seite einsetzen, ohne zu stören: Suchfeld bleibt dasselbe Feld (Text, Cursor, Tastatur), Aufgeklapptes offen, Scrollposition gleich. */
+let gezeigt = null, gezeigtKey = null;   // zuletzt gezeichnete Seite (Unverändertes wird nicht neu gezeichnet)
+/** Halb Ausgefülltes auf der Seite; die Rückgabe trägt es nach dem Neuzeichnen wieder ein (samt Cursor). */
+function eingabenMerken() {
+  const ziel = $("#inhalt"), felder = (w) => [...w.querySelectorAll("form[data-form]")].flatMap((f) => [...f.elements].filter((x) => x.name && x.type !== "hidden")
+    .map((x) => [`${f.dataset.form}|${f.elements.id ? f.elements.id.value : ""}|${x.name}`, x]));
+  const alt = felder(ziel).filter(([, x]) => geaendert(x)).map(([k, x]) => {
+    let c = null;
+    try { c = x === document.activeElement ? [x.selectionStart, x.selectionEnd] : null; } catch { }
+    return { k, wert: x.value, an: x.checked, aktiv: x === document.activeElement, c };
+  });
+  return () => {
+    const neu = new Map(alt.length ? felder(ziel) : []);
+    for (const a of alt) {
+      const x = neu.get(a.k);
+      if (!x) continue;
+      if (x.type === "checkbox") x.checked = a.an; else x.value = a.wert;
+      if (a.aktiv) { x.focus({ preventScroll: true }); try { if (a.c && a.c[0] !== null) x.setSelectionRange(...a.c); } catch { } }
+    }
+  };
+}
+function setzen(h, key) {
+  const zurueck = key === gezeigtKey ? eingabenMerken() : null;
+  gezeigt = h;
+  gezeigtKey = key;
+  const ziel = $("#inhalt"), y = window.scrollY, offen = [...ziel.querySelectorAll("details[open][data-auf]")].map((d) => d.dataset.auf);
+  const neu = document.createElement("div");
+  neu.innerHTML = h;
+  const s = $("#suche"), n = neu.querySelector("#suche");
+  if (s && n && s.parentNode === ziel && n.parentNode === neu && s.placeholder === n.placeholder) {
+    while (s.previousSibling) s.previousSibling.remove();
+    while (s.nextSibling) s.nextSibling.remove();
+    while (neu.firstChild !== n) s.before(neu.firstChild);
+    n.remove();
+    ziel.append(...neu.childNodes);
+  } else ziel.replaceChildren(...neu.childNodes);
+  for (const a of offen) { const d = ziel.querySelector(`details[data-auf="${a}"]`); if (d) d.open = true; }
+  if (zurueck) zurueck();
+  chatLinksSetzen(ziel);
+  reisekarteZeichnen();
+  if (window.scrollY !== y) window.scrollTo(0, y);
+}
+/** Hat der Nutzer auf der Seite etwas eingegeben, das ein Neuzeichnen verwerfen würde? (Das Suchfeld überlebt es.) */
+const geaendert = (x) => x.type === "checkbox" ? x.checked !== x.defaultChecked
+  : x.tagName === "SELECT" ? x.selectedIndex !== Math.max(0, [...x.options].findIndex((o) => o.defaultSelected))
+    : x.value !== x.defaultValue;
+const getippt = () => [...$("#inhalt").querySelectorAll("input:not([type=hidden]),select,textarea")].some((x) => x.id !== "suche" && geaendert(x));
+let geladen = { z: 0 };   // wann die gezeigte Seite zuletzt frisch war
+/** Beim Wiederöffnen (oder wieder online) auffrischen: älter als 1 Minute, neuer Tag oder zuletzt fehlgeschlagen. Offenes ＋-Blatt und Getipptes gehen vor. */
+function auffrischen() {
+  if (document.hidden || $("#nav").hidden || !$("#blatt").hidden) return;
+  const alter = Date.now() - geladen.z;
+  if (!geladen.fehler && alter >= 0 && alter < 60000 && new Date(geladen.z).toDateString() === new Date().toDateString()) return;
+  if (getippt()) return geladen.z && standZeigen("Stand " + uhrzeit(geladen.z));
+  zeigen(true);
+}
 let lauf = 0;
-async function zeigen() {
+/** still = die Seite steht schon da und wird nur aufgefrischt (nicht erst der gemerkte Stand).
+ *  immer = auch neu zeichnen, wenn gerade etwas getippt ist (nach einer Aktion oder „Laden“); das Getippte wird wieder eingesetzt. */
+async function zeigen(still = false, immer = false) {
   const sprung = seite === "start" && unter.start;   // Kachel „Budget“ springt auf der Startseite zur Budget-Karte
   if (sprung) delete unter.start;
   const springen = () => { const b = sprung && document.getElementById(sprung); if (b) b.scrollIntoView({ behavior: "smooth" }); };
@@ -333,21 +579,36 @@ async function zeigen() {
   const inNav = ["start", "geld", "kueche", "filme"].includes(seite);
   document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("an", b.dataset.seite === (inNav ? seite : "mehr")));
   const ziel = $("#inhalt");
-  const setzen = (h) => { ziel.innerHTML = h; chatLinksSetzen(ziel); reisekarteZeichnen(); };
-  const alt = seitenCache[key];
-  if (alt) { setzen(alt.h); $("#titel").textContent = alt.t; springen(); } else ziel.classList.add("laden");
+  const alt = seitenCache[key], vorher = netzFehler;
+  const stand = still ? geladen.z : alt ? alt.z : 0;
+  if (!still) {
+    geladen = { z: stand };
+    standZeigen(alt && new Date(alt.z).toDateString() !== new Date().toDateString() ? `Stand ${uhrzeit(alt.z)} – wird aktualisiert …` : "");
+    if (alt) { setzen(alt.h, key); $("#titel").textContent = alt.t; springen(); } else ziel.classList.add("laden");
+  }
   try {
     const h = await (SEITEN()[seite] || seiteStart)();
     if (mein !== lauf) return;   // inzwischen wurde eine andere Seite geöffnet
-    const tippt = document.activeElement && ziel.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)
-      && (document.activeElement.value || "") !== "" && alt;
-    if (!(alt && alt.h === h) && !tippt) { setzen(h); springen(); }
-    cacheMerken(key, h, $("#titel").textContent);
+    const luecke = netzFehler > vorher;
+    const f = document.activeElement, imFeld = still && f && f.id !== "suche" && ziel.contains(f) && /INPUT|SELECT|TEXTAREA/.test(f.tagName);
+    if (!luecke) cacheMerken(key, h, $("#titel").textContent);
+    if (!immer && (imFeld || ((alt || still) && getippt()))) return standZeigen(stand && Date.now() - stand > 60000 ? "Stand " + uhrzeit(stand) : "");
+    if (immer || (!alt && !still) || h !== gezeigt) { setzen(h, key); springen(); }
+    geladen = { z: Date.now(), fehler: luecke };
+    standZeigen(luecke ? "Nicht alles geladen – die Verbindung ist schlecht" : "");
   } catch (e) {
     if (mein !== lauf) return;
     if (e.message === "ANMELDEN") return zeigeLogin();
-    if (alt) toast("Offline? Zeige den letzten Stand");
-    else ziel.innerHTML = karte("", `<p class="fehler">${esc(e.message)}</p><button class="knopf" onclick="zeigen()">Nochmal</button>`);
+    if (stand) {
+      geladen = { z: stand, fehler: true };
+      standZeigen(`${{ netz: "Offline", zeit: "Langsame Verbindung", server: "Server antwortet nicht" }[e.netz] || "Laden fehlgeschlagen"} – Stand ${uhrzeit(stand)}`);
+      if (!e.netz) fehlt(e.message);
+    } else {
+      geladen = { z: 0 };
+      gezeigt = gezeigtKey = null;
+      const s = $("#suche"), k = karte("", `<p class="fehler">${esc(e.message)}</p><button class="knopf" onclick="zeigen()">Nochmal</button>`);
+      if (s && s.parentNode === ziel) { while (s.nextSibling) s.nextSibling.remove(); s.insertAdjacentHTML("afterend", k); } else ziel.innerHTML = k;
+    }
   } finally {
     if (mein === lauf) ziel.classList.remove("laden");
   }
@@ -356,7 +617,7 @@ async function zeigen() {
 async function seiteStart() {
   $("#titel").textContent = "Heute";
   // Ein Aufruf statt vieler paralleler (schont die Datenbankverbindungen); alter Weg nur, falls der Server ihn noch nicht kennt.
-  const alles = await werkzeug("app_heute").catch(() => null);
+  const alles = await werkzeug("app_heute").catch((e) => { if (e.netz || e.message === "ANMELDEN") throw e; return null; });
   const nachrichten = (alles && alles.nachrichten) || [];
   const [u, p, f, fr, auf, gw] = alles
     ? [alles.ueberblick, alles.prognose, alles.neu ? { neu: alles.neu } : null, alles.fragen, alles.aufgaben, alles.gewohnheiten]
@@ -392,7 +653,7 @@ async function seiteStart() {
     kacheln += kachel("💶 Budget", eur(bud - aus), `frei von ${eur(bud)}`, pz, 'data-geh="start/budget"', "", pz >= 100 ? "var(--rot)" : pz >= 90 ? "var(--gelb)" : "");
   } else kacheln += kachel("💶 Ausgaben", eur(a.summe_cent || 0), "diesen Budgetmonat", 0, 'data-seite="geld"');
   const tr = u.heute_ernaehrung;
-  if (tr) {
+  if (tr && tr.getrunken) {   // Ernährung „light“: der Server zählt nicht mit – dann auch keine Kachel mit 0
     const [g1, g2] = vonBis(tr.getrunken), [o1, o2] = vonBis(tr.obst), [m1, m2] = vonBis(tr.gemuese);
     kacheln += kachel("💧 Getrunken", `${g1.toLocaleString("de-DE")} l`, `von ${g2.toLocaleString("de-DE")} l`, 100 * g1 / g2, "",
       `<div style="margin-top:6px">${tun("+250", "gesundheit_erfassen", { getrunken_ml: 250 })}${tun("+500", "gesundheit_erfassen", { getrunken_ml: 500 })}</div>`);
@@ -422,20 +683,23 @@ async function seiteStart() {
   const erwJetzt = erwartet.filter((e) => e.ueberfaellig || e.termin <= heuteIso);
   dran.push(...erwJetzt.map(erwZeile));
   for (const e of u.erinnerungen || []) dran.push(zeile("⏰ " + esc(e.text),
-    `${e.wochentag} ${e.faellig_am.slice(8, 10)}.${e.faellig_am.slice(5, 7)}. ${e.faellig_am.slice(11)}` + (e.wiederholung ? " · " + esc(e.wiederholung) : ""),
-    tun("✓", "erinnerung_aendern", { id: e.id, status: "erledigt" })));
+    `${e.wochentag} ${e.faellig_am.slice(8, 10)}.${e.faellig_am.slice(5, 7)}. ${e.faellig_am.slice(11)}` + (e.wiederholung ? " · " + esc({ taeglich: "täglich", woechentlich: "wöchentlich", jaehrlich: "jährlich" }[e.wiederholung] || e.wiederholung) : ""),
+    // Serie: ✓ gilt nur für dieses Mal – beim nächsten, noch nicht fälligen Termin gibt es nichts abzuhaken
+    e.wiederholung && e.faellig_am.slice(0, 10) > heuteIso ? "" : tun("✓", "erinnerung_aendern", { id: e.id, status: "erledigt" })));
   const aufZeile = (x) => zeile("☑️ " + esc(x.titel) + (x.prioritaet === 1 ? ' <span class="chip w">wichtig</span>' : ""),
     [x.faellig ? (x.ueberfaellig ? "überfällig seit " : "fällig ") + tagkurz(x.faellig) : "", ({ taeglich: "täglich", woechentlich: "wöchentlich", monatlich: "monatlich", jaehrlich: "jährlich" })[x.wiederholung] || ""].filter(Boolean).map(esc).join(" · "),
     tun("✓", "aufgabe_aendern", { id: x.id, status: "erledigt" }), x.ueberfaellig ? "warn" : "");
   const aufJetzt = auf ? auf.offen.filter((x) => x.ueberfaellig || (x.faellig && x.faellig <= heuteIso)) : [];
-  dran.push(...aufJetzt.slice(0, 5).map(aufZeile));
+  // ab der 6. zum Aufklappen (bleibt beim Neuzeichnen offen)
+  const mehrAufgaben = (liste, auf, text) => liste.length ? `<details class="mehr" data-auf="${auf}"><summary>… und ${liste.length} ${text}</summary>${liste.map(aufZeile).join("")}</details>` : "";
+  dran.push(...aufJetzt.slice(0, 5).map(aufZeile), mehrAufgaben(aufJetzt.slice(5), "faellig", "weitere fällig"));
   for (const e of (u.essen_heute || []).filter((x) => x.status !== "gekocht")) dran.push(zeile("🍽️ " + esc(e.titel),
     e.fehlt ? "fehlt: " + esc(e.fehlt.join(", ")) : "heute geplant", "›", "leise", 'data-geh="kueche/woche"'));
   if ((u.bald_ablaufend || []).length) dran.push(zeile("🥫 Bald aufbrauchen", esc(u.bald_ablaufend.map((v) => v.produkt).join(", ")), "›", "warn", 'data-geh="kueche/vorrat"'));
   for (const g of (u.geburtstage_bald || []).filter((x) => x.tage_bis_geburtstag <= 3)) dran.push(zeile("🎂 " + esc(g.person) + (g.wird ? ` wird ${g.wird}` : ""),
     tagkurz(g.naechster_geburtstag), g.tage_bis_geburtstag === 0 ? "heute 🎉" : `in ${g.tage_bis_geburtstag} T.`, "warn", `data-leute="${esc(g.person)}"`));
   if (u.einkaufsliste_offen) dran.push(zeile("🛒 Einkaufsliste", "", `${u.einkaufsliste_offen} offen ›`, "", 'data-geh="kueche/einkauf"'));
-  h += karte("Jetzt dran", dran.length ? dran.join("") : `<p class="leer" style="padding:10px">Alles erledigt 🎉</p>`);
+  h += karte("Jetzt dran", dran.some(Boolean) ? dran.join("") : `<p class="leer" style="padding:10px">Alles erledigt 🎉</p>`);
 
   // ---- Wie geht's dir? Check-in ----
   h += karte("Wie geht's dir heute?", `<div style="display:flex;justify-content:space-between">` +
@@ -461,7 +725,7 @@ async function seiteStart() {
   // ---- Aufgaben ----
   const aufRest = auf ? auf.offen.filter((x) => !aufJetzt.includes(x)) : [];
   if (auf) h += karte(`Aufgaben${auf.offen.length ? " (" + auf.offen.length + ")" : ""}`, aufRest.slice(0, 5).map(aufZeile).join("") +
-    (aufRest.length > 5 ? `<p class="hinweis">… und ${aufRest.length - 5} weitere</p>` : "") +
+    mehrAufgaben(aufRest.slice(5), "aufgaben", "weitere") +
     `<form class="formular" data-form="aufgabe" style="margin-top:8px"><input name="titel" placeholder="Neue Aufgabe" autocomplete="off" style="flex:1 1 55%">` +
     `<input name="faellig" type="date" style="flex:1 1 30%"><button class="mini">+</button></form>`);
 
@@ -517,11 +781,28 @@ async function seiteMehr() {
     feld("👕", "Kleiderschrank", "Link zur App, Outfit für heute", 'data-seite="kleider"') +
     feld("👥", "Freunde & Familie", "Geburtstage, Geschenke", 'data-leute=""') +
     feld("🔍", "Suche", "über alle Bereiche", 'data-seite="suche"') +
+    feld("🔐", "Verbundene Geräte", "ansehen und abmelden", 'data-seite="geraete"') +
     feld("✨", "Was kann der Manager?", "alle Fähigkeiten", 'data-seite="faehig"') +
     `<a class="kachel klick" href="${CHAT}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit"><div class="kw" style="font-size:26px">💬</div>` +
     `<div style="font-weight:600;margin-top:4px">Manager-Chat</div><div class="hinweis" style="margin-top:2px">neuen Chat öffnen</div></a>` +
     `</div><p class="hinweis" style="text-align:center;margin:18px 0 6px">Tipp: Der ＋-Knopf unten rechts trägt Ausgaben, Einkäufe und Getränke in zwei Tipps ein.</p>` +
     `<button class="knopf" style="background:var(--karte2);color:var(--leise)" id="abmelden2">Abmelden</button>`;
+}
+
+// Verbundene Geräte: wer Zugriff hat, einzeln oder alle anderen abmelden (sperrt am Server)
+async function seiteGeraete() {
+  $("#titel").textContent = "Verbundene Geräte";
+  const { geraete } = await werkzeug("geraete");
+  const name = (g) => g.name + (g.geraet ? ` · ${g.geraet}` : "");
+  const andere = geraete.filter((g) => !g.dieses);
+  const reihe = (g) => zeile(`<span style="white-space:normal">${esc(name(g))}</span>`, [g.dieses ? "<b>dieses Gerät</b>" : "", g.zuletzt ? "zuletzt " + esc(g.zuletzt) : ""].filter(Boolean).join(" · "),
+    g.dieses ? "" : tun("Abmelden", "geraete", { abmelden: g.id, bestaetigt: true }, `${name(g)} abmelden? Neu anmelden geht dort nur mit dem Gehirn-Passwort.`)) +
+    (g.hinweis ? `<p class="hinweis">⚠ ${esc(g.hinweis)}</p>` : "");
+  return karte("Angemeldet", geraete.map(reihe).join("")) +
+    (andere.length ? karte("Gerät verloren?", `<p class="hinweis">Sperrt alle Zugänge außer diesem hier sofort – auch Planer Privat und die Chats. Dort meldest du dich danach mit dem Gehirn-Passwort neu an.</p>` +
+      tun("Alle anderen abmelden", "geraete", { alle_anderen: true, bestaetigt: true }, `Wirklich alle ${andere.length} anderen Zugänge abmelden – auch Planer Privat und die Chats?`)) : "") +
+    `<p class="hinweis">Die Claude- und ChatGPT-App auf einem verlorenen Handy hängen an deinem Konto dort: in den Einstellungen von claude.ai bzw. ChatGPT zusätzlich alle Geräte abmelden. ` +
+    `War das Gehirn-Passwort auf dem Handy gespeichert, danach ein neues setzen.</p>`;
 }
 
 // Reisekarte: besuchte Orte auf der Karte (Leaflet, Karte von CARTO/OpenStreetMap) und die Länder
@@ -718,14 +999,14 @@ async function seiteGeld() {
       `<input name="notiz" placeholder="Wofür? (z. B. Tanken Aral)" style="flex:1 1 100%">` +
       `<input name="kategorie" list="kats" placeholder="Kategorie" style="flex:1 1 40%"><datalist id="kats">${kats.map((x) => `<option value="${esc(x.kategorie)}">`).join("")}</datalist>` +
       `<select name="konto" style="flex:1 1 40%">${k.konten.filter((x) => x.art === "giro" || x.art === "bargeld").map((x) => `<option>${esc(x.konto)}</option>`).join("")}</select>` +
-      `<button class="mini" style="flex:1 1 100%">Buchen</button></form>`);
+      `<button class="mini senden" style="flex:1 1 100%">Buchen</button></form>`);
     const giro = k.konten;   // alle Konten (Giro, Bargeld, Sparen, Kredite für Sondertilgungen)
     h += karte("Umbuchen", `<form class="formular" data-form="umbuchen">` +
       `<select name="von" style="flex:1 1 45%">${giro.map((x) => `<option>${esc(x.konto)}</option>`).join("")}</select>` +
       `<select name="nach" style="flex:1 1 45%">${giro.map((x, i) => `<option${i === 1 ? " selected" : ""}>${esc(x.konto)}</option>`).join("")}</select>` +
       `<input name="betrag" inputmode="decimal" placeholder="Betrag €" required style="flex:1 1 45%">` +
       `<input name="notiz" placeholder="Notiz (optional)" style="flex:1 1 45%">` +
-      `<button class="mini" style="flex:1 1 100%">Umbuchen</button></form>`);
+      `<button class="mini senden" style="flex:1 1 100%">Umbuchen</button></form>`);
     const sz = await werkzeug("sparziele_anzeigen").catch(() => null);
     if (sz && sz.aktiv.length) h += karte("Sparziele", sz.aktiv.map((z) =>
       `<div class="zeile"><div class="l">${esc(z.name)}<div class="balken"><i style="width:${z.prozent}%"></i></div>` +
@@ -769,7 +1050,7 @@ async function seiteGeld() {
     const b = await werkzeug("buchungen_anzeigen", { ...filter, max: 100 });
     if (zustand.kontoFilter) h += `<p class="hinweis">Konto: <b>${esc(zustand.kontoFilter)}</b> · <a href="#" data-alle="1" style="color:var(--akzent)">alle zeigen</a></p>`;
     h += b.buchungen.length ? karte(`${b.anzahl} Buchungen`, b.buchungen.map((x) =>
-      zeile(esc(x.kategorie || (x.art === "umbuchung" ? "Umbuchung" : x.art)), `${datum(x.am)} · ${esc(x.konto)}${x.notiz ? " · " + esc(x.notiz) : ""}`,
+      zeile(esc(x.kategorien ? Object.entries(x.kategorien).sort((a, b) => b[1] - a[1]).map(([k]) => k).join(" + ") : x.kategorie || (x.art === "umbuchung" ? "Umbuchung" : x.art)), `${datum(x.am)} · ${esc(x.konto)}${x.notiz ? " · " + esc(x.notiz) : ""}`,
         x.art === "umbuchung" ? eur(x.betrag_cent) : eur(x.betrag_cent, true), x.art === "umbuchung" ? "leise" : farbe(x.betrag_cent))).join("")) : leer("Keine Buchungen");
   } else if (t === "wiederkehrend") {
     const w = await werkzeug("wiederkehrende_anzeigen", { tage: 31 });
@@ -785,8 +1066,10 @@ async function seiteGeld() {
     h += karte(`Verkauft ${new Date().getFullYear()}`, `<div class="gross plus">${esc(v.verkauft_dieses_jahr.erloes)}</div><p class="hinweis">${v.verkauft_dieses_jahr.anzahl} Artikel</p>`);
     h += v.offen.length ? karte("Offen", v.offen.map((x) => zeile(esc(x.artikel), [x.plattform, x.status, x.online_tage !== undefined ? `seit ${x.online_tage} T.` : ""].filter(Boolean).map(esc).join(" · "),
       esc(x.preis || "") + "<br>" + (x.status === "entwurf" ? tun("online", "verkauf_speichern", { id: x.id, artikel: x.artikel, status: "online" }) : "") +
-      tun("verkauft", "verkauf_speichern", { id: x.id, artikel: x.artikel, status: "verkauft" }, `${x.artikel} für ${x.preis || "?"} verkauft? Den Erlös buchst du im Chat aufs richtige Konto.`))).join(""))
+      tun("verkauft", "verkauf_speichern", { id: x.id, artikel: x.artikel, status: "verkauft" }, `${x.artikel} für ${x.preis || "?"} verkauft? Das Geld ist damit noch nicht gebucht: Sag danach im Chat, auf welches Konto es kam.`))).join(""))
       : leer("Nichts im Verkauf – im Chat Fotos schicken: „Ich will die Jacke auf Vinted verkaufen“");
+    if (v.geld_offen && v.geld_offen.length) h += karte("Geld noch nicht gebucht", v.geld_offen.map((x) => zeile(esc(x.artikel), `verkauft am ${datum(x.verkauft_am)}`, esc(x.erloes || "Erlös fehlt"))).join("") +
+      `<p class="hinweis">Im Chat nachreichen: „Für ${esc(v.geld_offen[0].artikel)} sind ${esc(v.geld_offen[0].erloes || "20 €")} aufs Giro gekommen“</p>`);
     if (v.koennte_weg.length) h += karte("Könnte weg (lange nicht getragen)", `<p class="hinweis">${esc(v.koennte_weg.join(", "))}</p>`);
   } else if (t === "abos") {
     const c = await werkzeug("abo_check");
@@ -856,6 +1139,7 @@ async function seiteKueche() {
       `<select name="geschaeft" style="flex:1 1 45%"><option value="">Geschäft: auto</option>${laeden.map((x) => `<option>${esc(x)}</option>`).join("")}</select>` +
       `<label style="flex:1 1 25%;display:flex;align-items:center;gap:6px"><input type="checkbox" name="eilig" style="width:20px;height:20px;flex:none;padding:0;margin:0"> eilig</label>` +
       `<button class="mini" style="flex:1 1 20%">Dazu</button></form>`);
+    if (zustand.laden && !(l.geschaefte || {})[zustand.laden]) { zustand.laden = ""; sichern(zustand); }   // dort ist nichts mehr offen
     const filter = zustand.laden || "";
     const offen = l.offen.filter((e) => !filter || e.geschaeft === filter);
     if (Object.keys(l.geschaefte || {}).length > 1) h += `<div class="reiter" style="margin:-4px 0 10px">` +
@@ -952,6 +1236,7 @@ async function seiteWoche() {
     ...(t.fristen || []).map((x) => "📄 " + x), ...(t.essen || []).map((x) => "🍽️ " + x), ...(t.sport || []).map((x) => "🏃 " + x),
     ...(t.zahlungen || []).map((x) => "💶 " + x), ...(t.vorhaben || []).map((x) => "🗓️ " + x)].filter(Boolean);
   let h = `<p><a href="#start" style="color:var(--akzent)">‹ Zurück</a></p>`;
+  if (w[0] && w[0].termine_hinweis) h += `<p class="hinweis">${esc(w[0].termine_hinweis)}</p>`;
   for (const t of w) {
     const l = teile(t);
     h += karte(`${t.wochentag} ${datum(t.tag).slice(0, 6)}`, (t.wetter ? `<p class="hinweis" style="margin-top:0">${esc(t.wetter)}</p>` : "") +
@@ -1034,7 +1319,7 @@ document.addEventListener("click", async (ev) => {
     o.innerHTML = `<img src="${esc(r.bild)}" alt="" style="max-width:94vw;max-height:88vh;border-radius:12px">`;
     o.onclick = () => o.remove();
     document.body.appendChild(o);
-  } catch (e) { toast(e.message); }
+  } catch (e) { fehlt(e.message); }
 });
 document.addEventListener("change", async (ev) => {
   const d = ev.target.dataset || {};
@@ -1044,11 +1329,11 @@ document.addEventListener("change", async (ev) => {
     toast("Foto wird gespeichert …");
     const datei = ev.target.files[0];
     const [vorschau, bild] = await Promise.all([verkleinern(datei, 240, 0.7), verkleinern(datei, 700, 0.75)]);
-    await werkzeug("mitbringsel_foto", { id, vorschau, bild });
+    await schreiben("mitbringsel_foto", { id, vorschau, bild });
     toast("Foto gespeichert");
-    await zeigen();
+    await zeigen(true, true);
   } catch (e) {
-    toast("Foto nicht gespeichert: " + e.message);
+    fehlt(e.unklar || /^Nicht gespeichert/.test(e.message) ? e.message : "Foto nicht gespeichert: " + e.message);
   }
 });
 async function seiteIch() {
@@ -1061,7 +1346,7 @@ async function seiteIch() {
   h += `<div class="karte" style="padding:4px 14px">${zeile("👕 Kleiderschrank", "Link zur App, Outfit für heute", "›", "leise", 'data-seite="kleider"')}</div>`;
   const ub = await werkzeug("ueberblick").catch(() => null);
   const tr = ub && ub.heute_ernaehrung;
-  if (tr) h += karte("Heute getrunken & gegessen", zeile("💧 Getrunken", esc(tr.getrunken), tun("+250 ml", "gesundheit_erfassen", { getrunken_ml: 250 }) +
+  if (tr && tr.getrunken) h += karte("Heute getrunken & gegessen", zeile("💧 Getrunken", esc(tr.getrunken), tun("+250 ml", "gesundheit_erfassen", { getrunken_ml: 250 }) +
       tun("+500 ml", "gesundheit_erfassen", { getrunken_ml: 500 })) + zeile("🍎 Obst", esc(tr.obst), "") + zeile("🥦 Gemüse", esc(tr.gemuese), ""));
   h += karte("Heute", `<p class="hinweis">Stimmung</p>` + sterne(0, "stimmung", ["😫", "😕", "😐", "🙂", "😄"]) +
     `<p class="hinweis">Energie</p>` + sterne(0, "energie", ["🪫", "😴", "😐", "⚡", "🚀"]) +
@@ -1239,7 +1524,7 @@ async function seiteFilme() {
     [x.typ === "serie" ? "Serie" + (x.folgen ? " · " + x.folgen : "") : (x.laufzeit_min ? x.laufzeit_min + " Min." : "Film"),
      (x.genres || []).join(", "), x.naechste_folge ? `weiter: S${x.naechste_folge.staffel} F${x.naechste_folge.folge}` : "", x.warum || ""].filter(Boolean).map(esc).join(" · ") +
     (x.streaming ? "<br>" + x.streaming.map((s) => `<span class="chip ${x.bei_meinen_diensten ? "ok" : ""}">${esc(s)}</span>`).join("") : ""),
-    (x.bewertung ? "★ " + x.bewertung : (x.tmdb_wertung ? `<span class="leise">${String(x.tmdb_wertung).replace(".", ",")}</span>` : "")) + extra);
+    (x.bewertung ? "★ " + komma(x.bewertung) : (x.tmdb_wertung ? `<span class="leise">${String(x.tmdb_wertung).replace(".", ",")}</span>` : "")) + extra);
   // Film oder Serie? gilt für „Was schauen?“ und „Mit Freunden“
   const typ = zustand.filmTyp || "";
   const typWahl = reiter([["", "Alles"], ["film", "Filme"], ["serie", "Serien"]], typ, "filmtyp");
@@ -1277,7 +1562,7 @@ async function seiteFilme() {
     h += `<input type="search" id="suche" placeholder="Suchen …" value="${esc(suche)}">`;
     const f = t === "weiter" ? { weiterschauen: true } : { status: t };
     const l = await werkzeug("filme_anzeigen", { ...f, ...(suche ? { text: suche } : {}), max: 100 });
-    h += l.titel.length ? karte(`${l.anzahl} Titel`, l.titel.map(film).join("")) : leer("Nichts gefunden");
+    h += l.titel.length ? karte(`${l.anzahl} Titel`, l.titel.map((x) => film(x)).join("")) : leer("Nichts gefunden");
   }
   return h;
 }
@@ -1325,6 +1610,9 @@ async function filmBewertungen() {
 }
 
 function zeigeLogin(fehler = "") {
+  lauf++;   // noch laufende Seiten zeichnen nicht mehr über die Anmeldung
+  standZeigen("");
+  $("#inhalt").classList.remove("laden");
   $("#nav").hidden = true;
   $("#ab").hidden = true;
   $("#plus").hidden = true;
@@ -1351,7 +1639,7 @@ document.addEventListener("click", async (ev) => {
     if (n === null) return;
     if (n.trim()) {
       const z = parseInt(n, 10);
-      if (!(z >= 1 && z <= 10)) return toast("Bitte 1 bis 10");
+      if (!(z >= 1 && z <= 10)) return fehlt("Bitte 1 bis 10");
       args.bewertung = z;
     }
   }
@@ -1359,15 +1647,16 @@ document.addEventListener("click", async (ev) => {
   const reihe = b.closest(".zeile");
   if (reihe) reihe.classList.add("weg");
   try {
-    await werkzeug(b.dataset.tun, args);
-    toast("Erledigt ✓");
-    blattZu();
-    await zeigen();
+    const r = await schreiben(b.dataset.tun, args);
+    if (r && r.wiederholt) fehlt(SCHON); else toast("Erledigt ✓");
+    if (b.closest("#blatt")) blattZu();   // ein inzwischen geöffnetes ＋-Blatt bleibt offen
+    await zeigen(true, true);
   } catch (e) {
     b.disabled = false;
     if (reihe) reihe.classList.remove("weg");
     if (e.message === "ANMELDEN") return zeigeLogin();
-    toast(e.message);
+    fehlt(e.message);
+    if (e.unklar) zeigen(true);   // aktuellen Stand holen, damit man sieht, ob es angekommen ist
   }
 }, true);
 
@@ -1376,8 +1665,9 @@ document.addEventListener("click", (ev) => {
   const t = ev.target;
   if (t.id === "plus") return blattAuf();
   if (t.id === "sucheknopf") { seite = "suche"; location.hash = "suche"; return zeigen(); }
-  if (t.id === "abmelden2") { zustand = { client_id: zustand.client_id }; sichern(zustand); seitenCache = {}; try { localStorage.removeItem(SEITEN_KEY); } catch { } return zeigeLogin(); }
-  if (t.id === "blatt" || t.closest("[data-zu]")) return blattZu();
+  if (t.id === "abmelden2") return abmelden();
+  if (t.id === "blatt" || t.closest("[data-zu]")) { blattZu(); return auffrischen(); }
+  if (t.closest("#stand")) { standZeigen("Lädt …"); return zeigen(!!geladen.z, true); }
   const r = t.closest("[data-blatt]");
   if (r) { blattReiter = r.dataset.blatt; return blattZeigen(); }
   const hf = t.closest("[data-hf]");
@@ -1405,6 +1695,8 @@ document.addEventListener("input", (ev) => {
   document.querySelectorAll("[data-finde]").forEach((z) => { z.style.display = !q || z.dataset.finde.includes(q) ? "" : "none"; });
 });
 
+/** „1,5 l Apfelsaft, Milch“ → zwei Einträge: Ein Komma zwischen zwei Ziffern trennt nicht (ohne Lookbehind, ältere iPhones). */
+const einkaufTrennen = (t) => t.replace(/(\d),(?=\d)/g, "$1\u0001").split(",").map((x) => x.replace(/\u0001/g, ",").trim()).filter(Boolean);
 document.addEventListener("submit", async (ev) => {
   const f = ev.target.closest("[data-form]");
   if (!f) return;
@@ -1415,50 +1707,62 @@ document.addEventListener("submit", async (ev) => {
     const t = (d.text || "").trim();
     if (!t) return;
     const extra = { ...(d.geschaeft ? { geschaeft: d.geschaeft } : {}), ...(d.eilig ? { eilig: true } : {}) };
-    [name, args, ok] = ["einkauf_hinzufuegen", { eintraege: t.split(/\s*,\s*/).filter(Boolean).map((x) => ({ produkt: x, text: x, ...extra })) }, "Auf der Liste ✓"];
+    [name, args, ok] = ["einkauf_hinzufuegen", { eintraege: einkaufTrennen(t).map((x) => ({ produkt: x, text: x, ...extra })) }, "Auf der Liste ✓"];
   } else if (f.dataset.form === "aufgabe") {
-    if (!(d.titel || "").trim()) return toast("Was ist zu tun?");
+    if (!(d.titel || "").trim()) return fehlt("Was ist zu tun?");
     [name, args, ok] = ["aufgabe_merken", { titel: d.titel.trim(), ...(d.faellig ? { faellig: d.faellig } : {}) }, "Aufgabe gemerkt ✓"];
   } else if (f.dataset.form === "gesundheit") {
     const zahl = (x) => (x && String(x).trim() ? parseFloat(String(x).replace(",", ".")) : undefined);
     const a = { schlaf_h: zahl(d.schlaf_h), gewicht_kg: zahl(d.gewicht_kg), ins_bett: d.ins_bett || undefined, wecker: d.wecker || undefined,
                 aufgewacht: d.aufgewacht || undefined, aufgestanden: d.aufgestanden || undefined, befinden: (d.befinden || "").trim() || undefined,
                 schmerz_ort: (d.schmerz_ort || "").trim() || undefined };
-    if (Object.values(a).every((v) => v === undefined)) return toast("Bitte etwas eintragen");
+    if (Object.values(a).every((v) => v === undefined)) return fehlt("Bitte etwas eintragen");
     [name, args, ok] = ["gesundheit_erfassen", Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined)), "Gespeichert ✓"];
   } else if (f.dataset.form === "frage") {
-    if (!(d.antwort || "").trim()) return toast("Antwort fehlt");
+    if (!(d.antwort || "").trim()) return fehlt("Antwort fehlt");
     [name, args, ok] = ["frage_beantworten", { id: d.id, antwort: d.antwort.trim() }, "Danke, gemerkt ✓"];
   } else if (f.dataset.form === "vorrat") {
     const m = parseFloat(String(d.menge).replace(",", "."));
-    if (!(d.produkt || "").trim() || !m) return toast("Produkt und Menge angeben");
+    if (!(d.produkt || "").trim() || !m) return fehlt("Produkt und Menge angeben");
     [name, args, ok] = ["vorrat_buchen", { art: "zugang", produkt: d.produkt.trim(), menge: m, einheit: d.einheit }, "Im Vorrat ✓"];
   } else if (f.dataset.form === "umbuchen") {
-    const cent = Math.round(parseFloat(String(d.betrag).replace(",", ".")) * 100);
-    if (!cent) return toast("Betrag fehlt");
-    if (d.von === d.nach) return toast("Von und nach sind gleich");
-    [name, args, ok] = ["umbuchung_erfassen", { von: d.von, nach: d.nach, betrag_cent: cent, ...(d.notiz ? { notiz: d.notiz } : {}) }, "Umgebucht ✓"];
+    let cent;
+    try { cent = betragCent(d.betrag, "Der Betrag muss größer als 0 sein – andersherum? Von und Nach tauschen"); } catch (x) { return fehlt(x.message); }
+    if (d.von === d.nach) return fehlt("Von und nach sind gleich");
+    [name, args, ok] = ["umbuchung_erfassen", { von: d.von, nach: d.nach, betrag_cent: cent, ...(d.notiz ? { notiz: d.notiz } : {}) },
+      (r) => `${eur(r.betrag_cent)} von ${r.von} nach ${r.nach} umgebucht ✓`];
   } else if (f.dataset.form === "suche") {
     zustand.gsuche = (d.q || "").trim();
     return zeigen();
   } else if (f.dataset.form === "buchen") {
-    const cent = Math.round(parseFloat(String(d.betrag).replace(",", ".")) * 100);
-    if (!cent) return toast("Betrag fehlt");
-    if (!d.konto) return toast("Konto fehlt");
+    let cent;
+    try { cent = betragCent(d.betrag, d.art === "einnahme" ? "Minus geht hier nicht – nimm Ausgabe" : "Minus geht hier nicht. Erstattung? Nimm Einnahme"); } catch (x) { return fehlt(x.message); }
+    if (!d.konto) return fehlt("Konto fehlt");
+    const kat = (d.kategorie || "").trim(), bekannt = (schnell && schnell.kategorien) || [];
+    const gleich = bekannt.find((x) => x.toLowerCase() === kat.toLowerCase());
+    if (kat && !gleich && bekannt.length && f.dataset.katneu !== kat) return kategorieFragen(f, kat, kategorieAehnlich(kat, bekannt));
+    d.kategorie = gleich || kat;
     zustand.letztesKonto = d.konto; sichern(zustand);
     [name, args, ok] = ["buchung_erfassen", { konto: d.konto, art: d.art, betrag_cent: cent, ...(d.kategorie ? { kategorie: d.kategorie } : {}),
-      ...(d.notiz ? { notiz: d.notiz } : {}), ...(d.gilt_am ? { gilt_am: d.gilt_am } : {}) }, "Gebucht ✓"];
+      ...(d.notiz ? { notiz: d.notiz } : {}), ...(d.gilt_am ? { gilt_am: d.gilt_am } : {}) },
+      (r) => `${eur(Math.abs(r.betrag_cent))} ${d.art === "einnahme" ? "Einnahme" : "Ausgabe"} auf ${r.konto} gebucht ✓`];
   } else return;
+  f.querySelector(".katfrage")?.remove();
   f.querySelectorAll("button,input").forEach((x) => (x.disabled = true));
   try {
-    await werkzeug(name, args);
-    toast(ok);
-    blattZu();
-    await zeigen();
+    const r = await schreiben(name, args);
+    if (r && r.wiederholt) fehlt(SCHON);
+    else toast(typeof ok === "function" ? ok(r) : ok);
+    if (args.kategorie && schnell && !schnell.kategorien.includes(args.kategorie)) schnell.kategorien.push(args.kategorie);
+    f.querySelectorAll("button,input").forEach((x) => (x.disabled = false));
+    f.reset();   // gespeichert: nicht wieder einsetzen
+    if (f.closest("#blatt")) blattZu();
+    await zeigen(true, true);
   } catch (e) {
     f.querySelectorAll("button,input").forEach((x) => (x.disabled = false));
     if (e.message === "ANMELDEN") return zeigeLogin();
-    toast(e.message);
+    fehlt(e.message);
+    if (e.unklar) zeigen(true);
   }
 });
 
@@ -1470,10 +1774,10 @@ document.addEventListener("click", (ev) => {
   if (d.seite) { seite = d.seite; location.hash = seite; }
   if (d.geld) { unter.geld = d.geld; if (d.geld !== "buchungen") zustand.kontoFilter = null; }
   if (d.kueche) unter.kueche = d.kueche;
-  if (d.filme) { unter.filme = d.filme; suche = ""; }
+  if (d.filme) { unter.filme = d.filme; sucheLeeren(); }
   if (d.person) zustand.person = d.person;
   if (d.filmtyp !== undefined) zustand.filmTyp = d.filmtyp;
-  if (d.bewer !== undefined) { zustand.bewPerson = d.bewer; zustand.bewNote = ""; unter.filme = "bewertungen"; suche = ""; }
+  if (d.bewer !== undefined) { zustand.bewPerson = d.bewer; zustand.bewNote = ""; unter.filme = "bewertungen"; sucheLeeren(); }
   if (d.bewnote !== undefined) { zustand.bewNote = d.bewnote; return zeigen(); }
   if (d.konto) { zustand.kontoFilter = d.konto; unter.geld = "buchungen"; }
   if (d.alle) zustand.kontoFilter = null;
@@ -1496,14 +1800,25 @@ let suchTimer;
 document.addEventListener("input", (ev) => {
   if (ev.target.id !== "suche") return;
   clearTimeout(suchTimer);
-  suchTimer = setTimeout(async () => { suche = ev.target.value.trim(); await zeigen(); const s = $("#suche"); if (s) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); } }, 350);
+  const feld = ev.target;
+  suchTimer = setTimeout(() => {
+    if (!feld.isConnected || suche === feld.value.trim()) return;   // Seite gewechselt oder nur ein Leerzeichen
+    suche = feld.value.trim();
+    zeigen();
+  }, 350);
 });
+/** Suche beenden (anderer Reiter, Person angetippt) – auch das Feld selbst, das ein Neuzeichnen sonst überlebt. */
+function sucheLeeren() {
+  clearTimeout(suchTimer);
+  suche = "";
+  if ($("#suche")) $("#suche").value = "";
+}
 window.addEventListener("hashchange", () => {
   const s = location.hash.slice(1).split("/")[0] || "start";
   if (s !== seite || s === "leute") { seite = s; zeigen(); }
 });
-$("#neu").onclick = () => zeigen();
-$("#ab").onclick = () => { zustand = { client_id: zustand.client_id }; sichern(zustand); zeigeLogin(); };
+$("#neu").onclick = () => zeigen(!!geladen.z, true);
+$("#ab").onclick = () => abmelden();
 
 (async () => {
   try {
@@ -1511,12 +1826,18 @@ $("#ab").onclick = () => { zustand = { client_id: zustand.client_id }; sichern(z
   } catch (e) {
     return zeigeLogin(e.message);
   }
-  if (!(await gueltigesToken())) return zeigeLogin();
+  if (!zustand.access && !zustand.refresh) return zeigeLogin();
+  // Kein Warten auf das Token: Der letzte Stand erscheint sofort, auch ohne Netz. Ist der Zugang ungültig, meldet zeigen() ab.
   $("#nav").hidden = false;
   $("#plus").hidden = false;
   $("#sucheknopf").hidden = false;
   zeigen();
   schnellLaden();
+  document.addEventListener("visibilitychange", auffrischen);
+  window.addEventListener("pageshow", (ev) => { if (ev.persisted) auffrischen(); });
+  window.addEventListener("online", auffrischen);
+  // Bleibt die App über Mitternacht offen, gilt der Stand von gestern nicht weiter
+  setInterval(() => { if (new Date(geladen.z).toDateString() !== new Date().toDateString()) auffrischen(); }, 60000);
 })();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 </script>
