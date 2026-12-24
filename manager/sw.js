@@ -1,5 +1,5 @@
 // Startet die App auch ohne Netz (zeigt dann die zuletzt geladene Oberfläche); Daten kommen immer frisch vom Server.
-const CACHE = "manager-v70";
+const CACHE = "manager-v71";
 const SCHALE = ["./", "index.html", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png"];
 const WARTEN = 4000;   // schlechtes Netz: so lange auf die neue Oberfläche warten, dann die gemerkte zeigen
 self.addEventListener("install", (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SCHALE)).then(() => self.skipWaiting())));

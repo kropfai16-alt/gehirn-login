@@ -455,7 +455,8 @@ function blattZeigen() {
     h += `<form class="formular" data-form="umbuchen"><select name="von" style="flex:1 1 45%">${opt(s.konten, wahl)}</select>` +
       `<select name="nach" style="flex:1 1 45%">${opt(s.konten, (s.konten.find((x) => x.konto !== wahl) || {}).konto)}</select>` +
       `<input name="betrag" inputmode="decimal" placeholder="Betrag €" required style="flex:1 1 45%"><input name="notiz" placeholder="Notiz (optional)" style="flex:1 1 45%">` +
-      `<button class="mini senden" style="flex:1 1 100%;background:var(--akzent);color:var(--akzent-text);font-weight:600">Umbuchen</button></form>`;
+      `<input name="gilt_am" type="date" style="flex:1 1 45%" title="Datum (leer = heute)">` +
+      `<button class="mini senden" style="flex:1 1 45%;background:var(--akzent);color:var(--akzent-text);font-weight:600">Umbuchen</button></form>`;
   } else if (blattReiter === "einkauf") {
     h += `<form class="formular" data-form="einkauf"><input name="text" placeholder="Was fehlt? Mehreres mit Komma (Milch, Eier)" autocomplete="off" style="flex:1 1 100%">` +
       `<label style="flex:1 1 40%;display:flex;align-items:center;gap:6px"><input type="checkbox" name="eilig" style="width:20px;height:20px;flex:none;padding:0;margin:0"> eilig</label>` +
@@ -992,21 +993,7 @@ async function seiteGeld() {
   const t = unter.geld;
   let h = reiter([["konten", "Konten"], ["buchungen", "Buchungen"], ["wiederkehrend", "Wiederkehrend"], ["abos", "Abos"], ["verkauf", "Verkaufen"], ["kredite", "Kredite"]], t, "geld");
   if (t === "konten") {
-    const [k, kats] = await Promise.all([werkzeug("konten_anzeigen"), werkzeug("kategorien_anzeigen").catch(() => [])]);
-    h += karte("Schnell buchen", `<form class="formular" data-form="buchen">` +
-      `<select name="art" style="flex:1 1 40%"><option value="ausgabe">Ausgabe</option><option value="einnahme">Einnahme</option></select>` +
-      `<input name="betrag" inputmode="decimal" placeholder="Betrag €" required style="flex:1 1 40%">` +
-      `<input name="notiz" placeholder="Wofür? (z. B. Tanken Aral)" style="flex:1 1 100%">` +
-      `<input name="kategorie" list="kats" placeholder="Kategorie" style="flex:1 1 40%"><datalist id="kats">${kats.map((x) => `<option value="${esc(x.kategorie)}">`).join("")}</datalist>` +
-      `<select name="konto" style="flex:1 1 40%">${k.konten.filter((x) => x.art === "giro" || x.art === "bargeld").map((x) => `<option>${esc(x.konto)}</option>`).join("")}</select>` +
-      `<button class="mini senden" style="flex:1 1 100%">Buchen</button></form>`);
-    const giro = k.konten;   // alle Konten (Giro, Bargeld, Sparen, Kredite für Sondertilgungen)
-    h += karte("Umbuchen", `<form class="formular" data-form="umbuchen">` +
-      `<select name="von" style="flex:1 1 45%">${giro.map((x) => `<option>${esc(x.konto)}</option>`).join("")}</select>` +
-      `<select name="nach" style="flex:1 1 45%">${giro.map((x, i) => `<option${i === 1 ? " selected" : ""}>${esc(x.konto)}</option>`).join("")}</select>` +
-      `<input name="betrag" inputmode="decimal" placeholder="Betrag €" required style="flex:1 1 45%">` +
-      `<input name="notiz" placeholder="Notiz (optional)" style="flex:1 1 45%">` +
-      `<button class="mini senden" style="flex:1 1 100%">Umbuchen</button></form>`);
+    const k = await werkzeug("konten_anzeigen");
     const sz = await werkzeug("sparziele_anzeigen").catch(() => null);
     if (sz && sz.aktiv.length) h += karte("Sparziele", sz.aktiv.map((z) =>
       `<div class="zeile"><div class="l">${esc(z.name)}<div class="balken"><i style="width:${z.prozent}%"></i></div>` +
@@ -1729,7 +1716,7 @@ document.addEventListener("submit", async (ev) => {
     let cent;
     try { cent = betragCent(d.betrag, "Der Betrag muss größer als 0 sein – andersherum? Von und Nach tauschen"); } catch (x) { return fehlt(x.message); }
     if (d.von === d.nach) return fehlt("Von und nach sind gleich");
-    [name, args, ok] = ["umbuchung_erfassen", { von: d.von, nach: d.nach, betrag_cent: cent, ...(d.notiz ? { notiz: d.notiz } : {}) },
+    [name, args, ok] = ["umbuchung_erfassen", { von: d.von, nach: d.nach, betrag_cent: cent, ...(d.notiz ? { notiz: d.notiz } : {}), ...(d.gilt_am ? { gilt_am: d.gilt_am } : {}) },
       (r) => `${eur(r.betrag_cent)} von ${r.von} nach ${r.nach} umgebucht ✓`];
   } else if (f.dataset.form === "suche") {
     zustand.gsuche = (d.q || "").trim();
