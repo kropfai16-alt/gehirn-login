@@ -21,8 +21,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:0}
 <p id="hilfe"></p>
 <label for="eingabe">Angaben als JSON (freiwillig), z. B. {"text": "Urlaub"}</label><textarea id="eingabe" rows="2" autocomplete="off" spellcheck="false"></textarea><button>Lesen</button></form>
 <pre id="antwort" aria-live="polite"></pre>
-<h2>Kalender ändern</h2>
-<form id="kalender"><label for="was">Was</label><select id="was"></select>
+<h2>Eintragen</h2>
+<form id="eintragen"><label for="was">Was</label><select id="was"></select>
 <p id="washilfe"></p>
 <label for="angaben">Angaben als JSON, z. B. {"titel": "Karten vergleichen", "dauer_min": 15}</label><textarea id="angaben" rows="4" autocomplete="off" spellcheck="false" required></textarea><button>Eintragen</button></form>
 <pre id="eingetragen" aria-live="polite"></pre>
@@ -49,7 +49,7 @@ async function laden(){
 async function holen(){
   const r=await fetch(API+'/bereiche',{headers:kopf(),cache:'no-store'});if(!r.ok)return;
   bereiche=await r.json();
-  for(const [s,w] of [['bereich',false],['was',true]])$(s).replaceChildren(...bereiche.filter(b=>!!b.schreiben===w).map(b=>new Option(b.titel+' ('+b.name+')',b.name)));
+  for(const [s,w] of [['bereich','lesen'],['was','schreiben']])$(s).replaceChildren(...bereiche.filter(b=>b[w]).map(b=>new Option(b.titel+' ('+b.name+')',b.name)));
   hilfe('bereich','hilfe');hilfe('was','washilfe');
 }
 function hilfe(s,h){const b=bereiche.find(x=>x.name===$(s).value);if(b)$(h).textContent=b.beschreibung+' Angaben: '+(Object.keys(b.eingabe.properties||{}).join(', ')||'keine')}
@@ -58,10 +58,10 @@ function formular(form,weg,auswahl,feld,aus){$(form).onsubmit=async e=>{e.preven
   try{if($(feld).value.trim())eingabe=JSON.parse($(feld).value)}catch(x){$(aus).textContent='Die Angaben sind kein gültiges JSON.';return}
   b.disabled=true;$(aus).textContent='Moment …';
   try{const r=await fetch(API+weg,{method:'POST',headers:{...kopf(),'content-type':'application/json'},body:JSON.stringify({bereich:$(auswahl).value,eingabe})}),t=await r.text();
-    if(r.status===401)zu(t);else{$(aus).textContent=r.status<500?t:'Hat nicht geklappt. Vor dem Wiederholen nachsehen, ob es schon da ist.';if(r.ok&&weg==='/kalender'){$(feld).value='';laden()}}
+    if(r.status===401)zu(t);else{$(aus).textContent=r.status<500?t:'Hat nicht geklappt. Vor dem Wiederholen nachsehen, ob es schon da ist.';if(r.ok&&weg==='/eintragen'){$(feld).value='';laden()}}
   }catch(x){$(aus).textContent='Gerade nicht erreichbar. Vor dem Wiederholen nachsehen, ob es schon da ist.'}
   b.disabled=false}}
-formular('lesen','/lesen','bereich','eingabe','antwort');formular('kalender','/kalender','was','angaben','eingetragen');
+formular('lesen','/lesen','bereich','eingabe','antwort');formular('eintragen','/eintragen','was','angaben','eingetragen');
 $('anmelden').onsubmit=e=>{e.preventDefault();pw=$('pw').value;$('pw').value='';laden()};
 $('post').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;$('gesendet').textContent='Wird gesendet …';
   try{const r=await fetch(API+'/nachricht',{method:'POST',headers:{...kopf(),'content-type':'application/json'},body:JSON.stringify({text:$('nachricht').value,zu:$('zu').value.trim()||null})}),t=await r.text();
