@@ -1030,14 +1030,16 @@ async function seiteGeld() {
     h += karte("Gesamt", `<div class="gross ${farbe(k.gesamt_cent)}">${eur(k.gesamt_cent)}</div><p class="hinweis">Guthaben ${eur(k.guthaben_cent)} · Schulden ${eur(k.schulden_cent)}</p>`);
     for (const [art, name] of Object.entries(gruppen)) {
       const liste = k.konten.filter((x) => x.art === art);
-      if (liste.length) h += karte(name, liste.map((x) => zeile(esc(x.konto), "", eur(x.stand_cent), farbe(x.stand_cent), `data-konto="${esc(x.konto)}"`)).join(""));
+      if (liste.length) h += karte(name, liste.map((x) => zeile(esc(x.konto),
+        x.abweichung_cent ? `<span class="warn">laut Bank ${eur(x.laut_bank_cent)} (${datum(x.laut_bank_am)}) · ${eur(x.abweichung_cent, true)} offen</span>` : x.marktwert_cent != null ? `Kurswert ${eur(x.marktwert_cent)} am ${datum(x.marktwert_am)}` : "",
+        eur(x.stand_cent), farbe(x.stand_cent), `data-konto="${esc(x.konto)}"`)).join(""));
     }
   } else if (t === "buchungen") {
     const filter = zustand.kontoFilter ? { konto: zustand.kontoFilter } : {};
     const b = await werkzeug("buchungen_anzeigen", { ...filter, max: 100 });
     if (zustand.kontoFilter) h += `<p class="hinweis">Konto: <b>${esc(zustand.kontoFilter)}</b> · <a href="#" data-alle="1" style="color:var(--akzent)">alle zeigen</a></p>`;
     h += b.buchungen.length ? karte(`${b.anzahl} Buchungen`, b.buchungen.map((x) =>
-      zeile(esc(x.kategorien ? Object.entries(x.kategorien).sort((a, b) => b[1] - a[1]).map(([k]) => k).join(" + ") : x.kategorie || (x.art === "umbuchung" ? "Umbuchung" : x.art)), `${datum(x.am)} · ${esc(x.konto)}${x.notiz ? " · " + esc(x.notiz) : ""}`,
+      zeile(esc(x.kategorien ? Object.entries(x.kategorien).sort((a, b) => b[1] - a[1]).map(([k]) => k).join(" + ") : x.kategorie || ({ umbuchung: "Umbuchung", anpassung: "Saldoanpassung" }[x.art] || x.art)), `${datum(x.am)} · ${esc(x.konto)}${x.notiz ? " · " + esc(x.notiz) : ""}`,
         x.art === "umbuchung" ? eur(x.betrag_cent) : eur(x.betrag_cent, true), x.art === "umbuchung" ? "leise" : farbe(x.betrag_cent))).join("")) : leer("Keine Buchungen");
   } else if (t === "wiederkehrend") {
     const w = await werkzeug("wiederkehrende_anzeigen", { tage: 31 });
@@ -1134,21 +1136,27 @@ async function seiteKueche() {
         `<button class="${g === filter ? "an" : ""}" data-laden="${esc(g)}">${esc(txt)}</button>`).join("") + `</div>`;
     const zeileE = (e) => zeile(esc(e.text) + (e.eilig ? ' <span class="chip w">eilig</span>' : "") +
         (e.warnungen ? ' <span class="chip w">⚠ ' + esc(e.warnungen.map((w) => w.gegenstand).join(", ")) + "</span>" : ""),
-      [e.eilig ? e.geschaeft : "", e.notiz, e.im_vorrat ? "da: " + e.im_vorrat : "", e.angebot ? "🏷 " + e.angebot : ""].filter(Boolean).map(esc).join(" · "),
+      [e.eilig ? e.geschaeft : "", e.notiz, e.im_vorrat ? (e.im_vorrat === "da" ? "noch da" : e.im_vorrat === "fast leer" ? "fast leer" : "da: " + e.im_vorrat) : "", e.angebot ? "🏷 " + e.angebot : ""].filter(Boolean).map(esc).join(" · "),
       menge(e.menge, e.einheit) + tun(e.eilig ? "⏳" : "⚡", "einkauf_aendern", { ids: [e.id], eilig: !e.eilig }, "", "leise") + tun("✓", "einkauf_abhaken", { ids: [e.id] }));
-    const eilig = offen.filter((e) => e.eilig);
+    const spaet = (e) => e.wann === "ohne_eile" && (!filter || filter === "Lebensmittel");   // im gewählten Geschäft alles zeigen
+    const jetzt = offen.filter((e) => !spaet(e)), ruhig = offen.filter(spaet);
+    if (jetzt.length > 1) h += `<div class="formular" style="margin:0 0 10px;justify-content:flex-end">${tun("Alles gekauft ✓", "einkauf_abhaken", { alle: true, ...(filter ? { geschaeft: filter } : {}) },
+      `${jetzt.length} Einträge gekauft? Lebensmittel kommen in den Vorrat.`)}</div>`;
+    const eilig = jetzt.filter((e) => e.eilig);
     if (eilig.length) h += karte(`⚡ Eilig (${eilig.length})`, eilig.map(zeileE).join(""));
     // Lebensmittel nach Abteilung (Obst & Gemüse, Kühlregal …), andere Geschäfte (Drogerie, Hagebau …) als eigene Gruppe
     const REIHE = ["Obst & Gemüse", "Brot & Backwaren", "Kühlregal", "Fleisch & Fisch", "Tiefkühl", "Trockenware & Konserven",
                    "Gewürze, Öl & Soßen", "Süßes & Snacks", "Getränke", "Drogerie", "Haushalt", "Sonstiges"];
     const gruppen = {};
-    for (const e of offen.filter((e) => !e.eilig)) (gruppen[e.abteilung || e.geschaeft || "Sonstiges"] ||= []).push(e);
+    for (const e of jetzt.filter((e) => !e.eilig)) (gruppen[e.abteilung || e.geschaeft || "Sonstiges"] ||= []).push(e);
     const sortiert = Object.fromEntries(Object.entries(gruppen).sort(([a], [b]) =>
       (REIHE.indexOf(a) < 0 ? 99 : REIHE.indexOf(a)) - (REIHE.indexOf(b) < 0 ? 99 : REIHE.indexOf(b))));
     for (const k of Object.keys(gruppen)) delete gruppen[k];
     Object.assign(gruppen, sortiert);
     h += Object.keys(gruppen).length ? Object.entries(gruppen).map(([g, liste]) => karte(`${g} (${liste.length})`, liste.map(zeileE).join(""))).join("")
-      : eilig.length ? "" : leer("Einkaufsliste ist leer");
+      : eilig.length ? "" : leer(ruhig.length ? "Gerade nichts Dringendes" : "Einkaufsliste ist leer");
+    if (ruhig.length) h += `<details style="margin:0 0 12px"><summary class="hinweis" style="cursor:pointer;padding:10px 4px">Ohne Eile (${ruhig.length})</summary>${karte("", ruhig.map(zeileE).join(""))}</details>`;
+    if ((l.aufgebraucht || []).length) h += karte("Aufgebraucht – wieder kaufen?", l.aufgebraucht.map((x) => zeile(esc(x), "", tun("+", "einkauf_hinzufuegen", { eintraege: [{ produkt: x }] }))).join(""));
     if ((l.vielleicht_auch || []).length) h += karte("Vielleicht auch", l.vielleicht_auch.map((x) =>
       zeile(esc(x.produkt), `kaufst du etwa alle ${x.alle_tage} Tage · zuletzt vor ${x.zuletzt_vor_tagen}`,
         tun("+", "einkauf_hinzufuegen", { eintraege: [{ produkt: x.produkt }] }))).join(""));
@@ -1162,9 +1170,11 @@ async function seiteKueche() {
     h += `<div class="formular" style="margin:0 0 10px"><input data-suche="vorrat" placeholder="🔍 Im Vorrat suchen (Produkt oder Fach)" autocomplete="off" style="flex:1 1 100%"></div>`;
     h += v.length ? karte(`${v.length} Produkte`, v.map((x) =>
       `<div data-finde="${esc((x.produkt + " " + (x.lagerort || "")).toLowerCase())}">` +
-      zeile(esc(x.produkt), [x.stand === "wahrscheinlich" ? "wahrscheinlich da" : "bestätigt", x.lagerort, x.mhd ? "MHD " + datum(x.mhd) : "",
+      zeile(esc(x.produkt), [x.grob ? "" : x.stand === "wahrscheinlich" ? "wahrscheinlich da" : "bestätigt", x.lagerort, x.mhd ? "MHD " + datum(x.mhd) : "",
           x.offen_seit_tagen ? "offen seit " + x.offen_seit_tagen + " T." : ""].filter(Boolean).map(esc).join(" · "),
-        x.gebinde ? esc(x.gebinde.replace(".", ",")) : menge(x.menge, x.einheit), x.tage_bis_mhd !== null && x.tage_bis_mhd <= 2 ? "warn" : "") + `</div>`).join(""))
+        x.grob ? (x.grob === "fast_leer" ? '<span class="chip w">fast leer</span>' : tun("fast leer", "vorrat_buchen", { art: "inventur", produkt: x.produkt, stand: "fast_leer" }, "", "leise")) +
+            tun("leer", "vorrat_buchen", { art: "inventur", produkt: x.produkt, stand: "leer" }, "", "leise")
+          : x.gebinde ? esc(x.gebinde.replace(".", ",")) : menge(x.menge, x.einheit), x.tage_bis_mhd !== null && x.tage_bis_mhd <= 2 ? "warn" : "") + `</div>`).join(""))
       : leer("Kein Vorrat erfasst – Kassenbon im Chat schicken");
   } else if (t === "rezepte" || t === "kochen") {
     const r = await werkzeug("rezepte_suchen", { vorrat: t === "kochen", anzahl: 20 });

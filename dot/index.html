@@ -1,74 +1,71 @@
 <!DOCTYPE html>
-<html lang="de"><head><meta charset="utf-8"><title>Übersicht für Jarvis</title>
+<html lang="de"><head><meta charset="utf-8"><title>Jarvis</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://cwuqbuyhdyrmmcykrymc.supabase.co; form-action 'none'; base-uri 'none'">
 <style>
 :root{color-scheme:light dark}*{box-sizing:border-box}
-body{font:16px/1.5 system-ui,sans-serif;max-width:900px;margin:0 auto;padding:20px 16px}
-h1{font-size:22px;margin:0 0 12px}h2{font-size:18px;margin:28px 0 8px}[hidden]{display:none!important}
-label{display:block;margin:10px 0 4px;font-weight:600}
-input,textarea,select{font:inherit;width:100%;padding:10px;border:1px solid #888;border-radius:8px;background:Canvas;color:CanvasText}
-button{font:inherit;font-weight:600;min-height:44px;padding:0 18px;margin:12px 8px 0 0;border:1px solid #888;border-radius:8px;cursor:pointer}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:0}
+body{font:16px/1.5 system-ui,sans-serif;max-width:900px;margin:0 auto;padding:12px 16px}
+h1{font-size:20px;margin:0 0 8px}[hidden]{display:none!important}
+label{display:block;margin:6px 0 4px;font-weight:600}
+input,textarea{font:inherit;width:100%;padding:10px;border:1px solid #888;border-radius:8px;background:Canvas;color:CanvasText}
+button{font:inherit;font-weight:600;min-height:44px;padding:0 18px;margin:8px 8px 0 0;border:1px solid #888;border-radius:8px;cursor:pointer}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:8px 0}summary{cursor:pointer;min-height:44px;padding:10px 0;font-weight:600}
 </style></head><body>
-<h1>Übersicht für Jarvis</h1>
-<p id="meldung" role="status"></p>
+<h1>Jarvis</h1>
 <form id="anmelden"><label for="pw">Jarvis-Passwort</label><input id="pw" type="password" autocomplete="current-password" required><button>Öffnen</button></form>
 <main id="inhalt" hidden>
-<pre id="text"></pre>
-<h2>Mehr nachsehen</h2>
-<form id="lesen"><label for="bereich">Bereich</label><select id="bereich"></select>
-<p id="hilfe"></p>
-<label for="eingabe">Angaben als JSON (freiwillig), z. B. {"text": "Urlaub"}</label><textarea id="eingabe" rows="2" autocomplete="off" spellcheck="false"></textarea><button>Lesen</button></form>
-<pre id="antwort" aria-live="polite"></pre>
-<h2>Eintragen</h2>
-<form id="eintragen"><label for="was">Was</label><select id="was"></select>
-<p id="washilfe"></p>
-<label for="angaben">Angaben als JSON, z. B. {"titel": "Karten vergleichen", "dauer_min": 15}</label><textarea id="angaben" rows="4" autocomplete="off" spellcheck="false" required></textarea><button>Eintragen</button></form>
-<pre id="eingetragen" aria-live="polite"></pre>
-<h2>Nachricht an den Manager</h2>
-<form id="post"><label for="zu">Kurz-ID der Aufgabe (freiwillig)</label><input id="zu" maxlength="8" autocomplete="off">
-<label for="nachricht">Nachricht</label><textarea id="nachricht" rows="5" maxlength="4000" required></textarea><button>Senden</button> <span id="gesendet" role="status"></span></form>
-<h2>Seite</h2><button id="neu" type="button">Aktualisieren</button><button id="ab" type="button">Abmelden</button>
+<form id="los"><label for="befehl">Befehle als JSON-Liste, mehrere auf einmal (Strg+Enter führt aus)</label>
+<textarea id="befehl" rows="5" autocomplete="off" spellcheck="false" placeholder='[{"befehl":"eintragen","eintraege":[{"bereich":"buchung_erfassen","eingabe":{"konto":"Giro","art":"ausgabe","betrag_cent":1200,"notiz":"Mittagessen"}}]},{"befehl":"kalender","tage":2}]'></textarea>
+<button id="aus">Ausführen</button></form>
 </main>
+<p id="meldung" role="status"></p>
+<pre id="ergebnis" aria-live="polite"></pre>
+<details id="hilfe" hidden><summary>So geht es</summary><pre id="hilfetext"></pre><p><a href="alt.html">Alte Ansicht mit großer Übersicht</a></p><button id="ab" type="button">Abmelden</button></details>
 <script>
 {
-const API='https://cwuqbuyhdyrmmcykrymc.supabase.co/functions/v1/mcp/dot',K='dot-passwort',$=i=>document.getElementById(i);
-const merken=v=>{try{v===null?localStorage.removeItem(K):localStorage.setItem(K,v)}catch(e){}};
-let pw=null,bereiche=[];try{pw=localStorage.getItem(K)}catch(e){}
+const API='https://cwuqbuyhdyrmmcykrymc.supabase.co/functions/v1/mcp/dot/befehle',K='dot-passwort',C='dot-code',$=i=>document.getElementById(i);
+const lies=k=>{try{return localStorage.getItem(k)}catch(e){return null}},merken=(k,v)=>{try{v===null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch(e){}};
+const LESEN=['start','kalender','lesen','suchen','bereiche','regeln'];
+let pw=lies(K),offen=!!pw,laeuft=false;
+// Schreiben per Adresse nur mit diesem Code von der Seite: Ein fremder Link kennt ihn nicht
+const tag=new Date().toLocaleDateString('sv-SE');
+let code=(lies(C)||'').startsWith(tag)?lies(C).slice(11):'';
+if(!code){code=[...crypto.getRandomValues(new Uint8Array(6))].map(b=>'abcdefghjkmnpqrstuvwxyz23456789'[b%31]).join('');merken(C,tag+' '+code)}
 // nur Zeichen, die im Passwort vorkommen können – Kopfzeilen vertragen keine Umlaute
-const kopf=()=>({authorization:'Bearer '+(pw.toLowerCase().replace(/[^a-z0-9-]/g,'')||'-')});
-function zu(t){pw=null;merken(null);$('text').textContent=$('antwort').textContent=$('eingetragen').textContent='';$('inhalt').hidden=true;$('anmelden').hidden=false;$('meldung').textContent=t}
-async function laden(){
-  $('meldung').textContent='Wird geladen …';
-  try{const r=await fetch(API,{headers:kopf(),cache:'no-store'}),t=await r.text();
-    if(r.status===401)return zu(t);if(!r.ok)throw 0;
-    merken(pw);$('text').textContent=t;$('anmelden').hidden=true;$('inhalt').hidden=false;$('meldung').textContent='';if(!bereiche.length)await holen();
-  }catch(e){$('meldung').textContent='Gerade nicht erreichbar. Bitte gleich noch einmal versuchen.';if($('inhalt').hidden)$('anmelden').hidden=false}
-}
-async function holen(){
-  const r=await fetch(API+'/bereiche',{headers:kopf(),cache:'no-store'});if(!r.ok)return;
-  bereiche=await r.json();
-  for(const [s,w] of [['bereich','lesen'],['was','schreiben']])$(s).replaceChildren(...bereiche.filter(b=>b[w]).map(b=>new Option(b.titel+' ('+b.name+')',b.name)));
-  hilfe('bereich','hilfe');hilfe('was','washilfe');
-}
-function hilfe(s,h){const b=bereiche.find(x=>x.name===$(s).value);if(b)$(h).textContent=b.beschreibung+' Angaben: '+(Object.keys(b.eingabe.properties||{}).join(', ')||'keine')}
-$('bereich').onchange=()=>hilfe('bereich','hilfe');$('was').onchange=()=>hilfe('was','washilfe');
-function formular(form,weg,auswahl,feld,aus){$(form).onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button');let eingabe={};
-  try{if($(feld).value.trim())eingabe=JSON.parse($(feld).value)}catch(x){$(aus).textContent='Die Angaben sind kein gültiges JSON.';return}
-  b.disabled=true;$(aus).textContent='Moment …';
-  try{const r=await fetch(API+weg,{method:'POST',headers:{...kopf(),'content-type':'application/json'},body:JSON.stringify({bereich:$(auswahl).value,eingabe})}),t=await r.text();
-    if(r.status===401)zu(t);else{$(aus).textContent=r.status<500?t:'Hat nicht geklappt. Vor dem Wiederholen nachsehen, ob es schon da ist.';if(r.ok&&weg==='/eintragen'){$(feld).value='';laden()}}
-  }catch(x){$(aus).textContent='Gerade nicht erreichbar. Vor dem Wiederholen nachsehen, ob es schon da ist.'}
-  b.disabled=false}}
-formular('lesen','/lesen','bereich','eingabe','antwort');formular('eintragen','/eintragen','was','angaben','eingetragen');
-$('anmelden').onsubmit=e=>{e.preventDefault();pw=$('pw').value;$('pw').value='';laden()};
-$('post').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;$('gesendet').textContent='Wird gesendet …';
-  try{const r=await fetch(API+'/nachricht',{method:'POST',headers:{...kopf(),'content-type':'application/json'},body:JSON.stringify({text:$('nachricht').value,zu:$('zu').value.trim()||null})}),t=await r.text();
-    if(r.status===401)zu(t);else{$('gesendet').textContent=r.status<500?t:'Nicht gesendet. Bitte noch einmal versuchen.';if(r.ok){$('nachricht').value='';$('zu').value='';laden()}}
-  }catch(x){$('gesendet').textContent='Nicht gesendet. Bitte noch einmal versuchen.'}
-  b.disabled=false};
-$('neu').onclick=laden;$('ab').onclick=()=>zu('Abgemeldet.');
-if(pw){$('anmelden').hidden=true;laden()}
+const kopf=()=>({authorization:'Bearer '+(pw.toLowerCase().replace(/[^a-z0-9-]/g,'')||'-'),'content-type':'application/json'});
+function zeigen(an){$('inhalt').hidden=!an;$('hilfe').hidden=!an;$('anmelden').hidden=an;if(an)$('befehl').focus()}
+function zu(t){pw=null;offen=false;merken(K,null);$('ergebnis').textContent='';zeigen(false);$('meldung').textContent=t}
+const warte=[];
+async function senden(l,roh){
+  if(laeuft){warte.push([l,roh]);$('meldung').textContent='Kommt gleich dran …';return}
+  laeuft=true;$('ergebnis').textContent='';$('meldung').textContent='Läuft …';
+  const t0=Date.now();
+  try{const r=await fetch(API,{method:'POST',headers:kopf(),cache:'no-store',body:JSON.stringify(l)}),t=await r.text();
+    if(r.status===401)zu(t);else{merken(K,pw);if(!offen){offen=true;zeigen(true)}
+      $('meldung').textContent=r.status<500?'Fertig ('+l.length+(l.length>1?' Befehle':' Befehl')+', '+((Date.now()-t0)/1000).toFixed(1)+' s)':'Hat nicht geklappt. Unverändert noch einmal ausführen; doppelt wird nichts.';
+      if(r.status<500){$('ergebnis').textContent=t;if(r.ok&&roh!==undefined&&$('befehl').value===roh)$('befehl').value=''}}
+  }catch(x){$('meldung').textContent='Gerade nicht erreichbar. Unverändert noch einmal ausführen; doppelt wird nichts.';if(!offen)zeigen(false)}
+  laeuft=false;const n=pw&&warte.shift();if(n)senden(...n);else warte.length=0}
+function liste(s){const x=JSON.parse(s);return Array.isArray(x)?x:[x]}
+/** #start · #kalender={"tage":3} · #befehle=[…] · mit Eintragen: #befehle:CODE=[…] */
+function adresse(){
+  const m=/^#([a-z]+)(?::([a-z0-9]+))?(?:=([\s\S]*))?$/.exec(location.hash);if(!m)return null;
+  let s=m[3]||'';try{s=decodeURIComponent(s.replace(/%(?![0-9a-f]{2})/gi,'%25'))}catch(e){}
+  history.replaceState(null,'',location.pathname);
+  let l;try{l=m[1]==='befehle'?liste(s):[{...(s.trim()?JSON.parse(s):{}),befehl:m[1]}]}catch(e){$('befehl').value=s;$('meldung').textContent='Die Adresse enthält kein gültiges JSON. Hier berichtigen und ausführen.';return[]}
+  const nurLesen=l.every(x=>LESEN.includes(x&&x.befehl)),darf=m[2]===code&&l.every(x=>x&&x.befehl!=='entfernen');
+  if(nurLesen||darf)return l;
+  $('befehl').value=JSON.stringify(l);$('meldung').textContent='Noch nichts ausgeführt: Bitte prüfen und Ausführen drücken.';return[]}
+$('los').onsubmit=e=>{e.preventDefault();let l;try{l=liste($('befehl').value)}catch(x){$('meldung').textContent='Das ist kein gültiges JSON: '+x.message;return}senden(l,$('befehl').value)};
+$('befehl').onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('los').requestSubmit()}};
+$('anmelden').onsubmit=e=>{e.preventDefault();pw=$('pw').value;$('pw').value='';senden([{befehl:'start'}])};
+$('ab').onclick=()=>{merken(C,null);zu('Abgemeldet.')};
+$('hilfetext').textContent=`Befehle: start · kalender {von, tage, suche, aufgaben, vorschau} · lesen {abfragen: [{bereich, eingabe}]} · suchen {text} · bereiche {namen oder suche} · regeln {bereich, suche} · eintragen {eintraege: [{bereich, eingabe}]} · entfernen {bereich, eingabe, ja}
+Lesen per Adresse: ${location.origin+location.pathname}#kalender={"tage":3}
+Eintragen per Adresse (Code gilt heute, nur auf diesem Gerät): ${location.origin+location.pathname}#befehle:${code}=[{"befehl":"eintragen","eintraege":[…]}]
+Nachricht an den Manager: eintragen mit bereich nachricht, eingabe {text, zu}. Felder und Regeln eines Bereichs: bereiche {namen: ["tagebuch"]}.`;
+const los=()=>{if(!pw)return;const l=adresse();if(l===null)senden([{befehl:'start'}]);else if(l.length)senden(l)};
+addEventListener('hashchange',()=>{if(location.hash)los()});
+if(pw){zeigen(true);los()}
 }
 </script></body></html>
